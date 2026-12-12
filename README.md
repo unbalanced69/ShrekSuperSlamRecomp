@@ -35,7 +35,7 @@ BozoEngine's pinned SDL3 and Dear ImGui at configure time; `SHREK_APP=0` builds 
 ## Run
 
 ```sh
-./shrek.sh                                  # in a window (see Controls)
+./shrek.sh                                  # the launcher, then the game in a window (see Controls)
 ./shrek.sh --headless --frames 600          # no window, as fast as it runs, then a report
 SHREK_STATS=1 ./shrek.sh --headless --frames 600
 ```
@@ -50,6 +50,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
 | `--headless` / `SHREK_HEADLESS=1` | no window, no sound output, no input but a pad script |
 | `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
+| `--no-launcher` / `SHREK_NO_LAUNCHER=1` | straight to the game with the launcher's saved options |
 | `SHREK_CAPTURE=300,900`, `SHREK_CAPTURE_DIR` | save the picture as a PNG after those frames (keep captures out of the repo) |
 | `SHREK_HIDDEN=1` | with captures: render without showing the window (checks) |
 | `SHREK_WINDOW_STATS=1` | frame rate, frame times and the sound queue every 2 s |
@@ -71,6 +72,23 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 | `PS2X_USER_DIR=folder` | use that folder instead of `%APPDATA%\ShrekSuperSlam_Recomp` (tests) |
 
+## Launcher
+
+In a window the launcher comes first. **Home** shows whether your disc's files are ready, with **PLAY**. Its pages:
+
+- **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
+  controllers connected now; Automatic gives player n the nth plugged in.
+- **Display**: window or full screen, resolution, render options (`video.ini`).
+- **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release, the IOP modules
+  against what setup recorded.
+- **Debug options**: the game's own debug output, the end-of-run report, frame timing and frame captures
+  (`launcher.ini`).
+
+Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script, `SHREK_HIDDEN=1` or a
+start from [RecompLauncher](https://recomplauncher.com) go straight to the game with the saved options.
+`SHREK_LAUNCHER_PAGE=controls|display|disc|debug` opens on a page, `SHREK_LAUNCHER_SHOT=file.png` saves its picture
+and closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY (checks).
+
 ## Controls
 
 | Keyboard | PS2 controller |
@@ -84,7 +102,7 @@ A gamepad works as player 1's controller as soon as it is plugged in; a second o
 **Alt+Enter** switches full screen, **F2** opens the settings (controls, video), **F12** saves a screenshot, **Pause**
 pauses, and the backquote key held fast-forwards. Esc is Circle (back in the menus); closing the window ends the game.
 
-Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`: the memory cards as folders `mc0` and `mc1`
+Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launcher.ini` too): the memory cards as folders `mc0` and `mc1`
 (one file per card file), the bindings in `input.ini` (which gamepad plays which player: `[player1] gamepad = 1`),
 the video settings in `video.ini`.
 
@@ -96,7 +114,8 @@ the video settings in `video.ini`.
 - `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
 - `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU interpreter (VU1, and NGL's VU0 programs;
   pipeline stalls and flag timing modelled by cycle) and the GS translator, taken
-  from the Kung Fu Fighting port (MIT, see `THIRD_PARTY.md`).
+  from the Kung Fu Fighting port (the VU interpreter's origin is in `THIRD_PARTY.md`).
+- `src/launcher.cpp` — the launcher, adapted from the Kung Fu Fighting port's.
 - `scripts/vu1gen.py`, `port/vu1_programs.txt` — NGL's VU1 microcode, translated to C++ at build time from your copy
   of the executable (the list holds only places and checksums); pieces not listed are interpreted.
 - `src/display.cpp` — the window's frame: the GS translator's picture published, the game held to 60 frames a second.

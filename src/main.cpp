@@ -3,7 +3,10 @@
 // runs as fast as it can with no window, no sound output and no input but a pad script, and reports how far it got.
 //
 //   shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] [--card-dir DIR] [--printf] [--quiet]
-//                [--headless] [--fullscreen]
+//                [--headless] [--fullscreen] [--no-launcher]
+//
+// In a window the launcher comes first (src/launcher.cpp: controls, display, disc check, debug options, PLAY), unless
+// --no-launcher, SHREK_NO_LAUNCHER=1, a pad script or SHREK_HIDDEN=1 (checks), or RecompLauncher started the game.
 //
 // Defaults come from the environment, then from the build: SHREK_DISC_DIR (the folder scripts/disc.py wrote:
 // SLUS_211.97, disc.txt), SHREK_ISO (else disc.txt's iso= line), SHREK_FRAMES, SHREK_PAD_SCRIPT, SHREK_CARD_DIR,
@@ -18,7 +21,10 @@
 #include "shrek_functions.h"
 
 #if SHREK_APP
+#include "launcher.h"
+
 #include "bozo/app/app.h"
+#include "bozo/app/recomp_launcher.h"
 #include "bozo/app/audio_device.h"
 #include "bozo/app/device_pad.h"
 #include "bozo/app/video_settings.h"
@@ -61,7 +67,7 @@ namespace
     int usage()
     {
         std::fprintf(stderr, "usage: shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] "
-                             "[--card-dir DIR] [--printf] [--quiet] [--headless] [--fullscreen]\n");
+                             "[--card-dir DIR] [--printf] [--quiet] [--headless] [--fullscreen] [--no-launcher]\n");
         return 2;
     }
 }
@@ -80,6 +86,7 @@ int main(int argc, char **argv)
     opt.printGameOutput = env("SHREK_PRINTF") == "1";
     bool headless = !SHREK_APP || env("SHREK_HEADLESS") == "1";
     bool fullscreen = false;
+    bool noLauncher = env("SHREK_NO_LAUNCHER") == "1";
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -108,6 +115,8 @@ int main(int argc, char **argv)
             headless = true;
         else if (a == "--fullscreen")
             fullscreen = true;
+        else if (a == "--no-launcher")
+            noLauncher = true;
         else
             return usage();
     }
@@ -121,7 +130,36 @@ int main(int argc, char **argv)
     opt.realTime = !headless;
     opt.hostTimeClock = !headless;
     opt.profileIo = env("SHREK_PROFILE_IO") == "1";
-    const bool statsReport = env("SHREK_STATS") == "1";
+    // Debug options: the environment's, and in a window the launcher's (launcher.ini) on top.
+    bool statsReport = env("SHREK_STATS") == "1";
+    bool windowStats = env("SHREK_WINDOW_STATS") == "1";
+    std::string captures = env("SHREK_CAPTURE"), captureDir = env("SHREK_CAPTURE_DIR");
+#if SHREK_APP
+    bozo::app::Identity id;
+    id.title = "Shrek SuperSlam";
+    id.folder = "ShrekSuperSlam_Recomp"; // %APPDATA%\ShrekSuperSlam_Recomp: input.ini, video.ini, launcher.ini, mc0/mc1, logs
+    id.bootElf = "SLUS_211.97";
+    if (!headless)
+    {
+        bozo::app::setIdentity(id);
+        bozo::app::startLogging();
+        bozo::app::video::loadAtStartup(1280, 960);
+        if (fullscreen)
+            bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;
+        shrek::launcher::Choices c;
+        if (noLauncher || !opt.padScript.empty() || env("SHREK_HIDDEN") == "1" || bozo::app::recompLauncher().present)
+            c = shrek::launcher::saved();
+        else if (!shrek::launcher::run(discDir, opt.iso, c))
+            return 0; // the launcher closed without PLAY
+        opt.printGameOutput = opt.printGameOutput || c.gameOutput;
+        statsReport = statsReport || c.statsReport;
+        windowStats = windowStats || c.windowStats;
+        if (captures.empty())
+            captures = c.captures;
+        if (captureDir.empty())
+            captureDir = c.captureDir;
+    }
+#endif
     for (const std::string &f : {opt.elf, opt.iso})
         if (!std::filesystem::exists(f))
         {
@@ -193,26 +231,17 @@ int main(int argc, char **argv)
 #if SHREK_APP
     if (!headless)
     {
-        bozo::app::Identity id;
-        id.title = "Shrek SuperSlam";
-        id.folder = "ShrekSuperSlam_Recomp"; // %APPDATA%\ShrekSuperSlam_Recomp: input.ini, video.ini, logs
-        id.bootElf = "SLUS_211.97";
-        bozo::app::setIdentity(id);
-        bozo::app::startLogging();
         // The memory cards: the user folder's mc0 and mc1 when playing (saves kept between runs); a run with a pad
         // script (a check) keeps fresh cards in memory unless --card-dir / SHREK_CARD_DIR names a folder.
         if (opt.cardDir.empty() && opt.padScript.empty() && !bozo::app::userDirectory().empty())
             host.libraries().mc.hostDirectory = bozo::app::userDirectory().string();
-        bozo::app::video::loadAtStartup(1280, 960);
-        if (fullscreen)
-            bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;
         shrek::display::start();
         // The PC's keyboard and gamepads as the controllers (input.ini), unless a pad script plays player 1.
         bozo::app::DevicePad pad;
         if (opt.padScript.empty())
             host.libraries().pad.input = &pad;
         bozo::app::AudioOptions audioOptions;
-        audioOptions.stats = env("SHREK_WINDOW_STATS") == "1"; // the sound queue's state every 2 s too
+        audioOptions.stats = windowStats; // the sound queue's state every 2 s too
         bozo::app::AudioDevice audio(audioOptions);
         if (!audio.open())
             std::fprintf(stderr, "shrek-recomp: no sound device: running without sound\n");
@@ -225,17 +254,17 @@ int main(int argc, char **argv)
         bozo::app::WindowOptions w;
         w.title = id.title;
         w.videoSettings = true; // video.ini (F2's Video tab) and --fullscreen over it
-        w.stats = env("SHREK_WINDOW_STATS") == "1";
+        w.stats = windowStats;
         // SHREK_CAPTURE=300,900: the picture saved as a PNG after those game frames (SHREK_CAPTURE_DIR, else the current
         // folder); SHREK_HIDDEN=1: no window shown, the renderer's picture captured (checks). Captures are pictures of
         // the game: keep them out of the repository.
-        for (std::string list = env("SHREK_CAPTURE"); !list.empty();)
+        for (std::string list = captures; !list.empty();)
         {
             const size_t comma = list.find(',');
             w.captureFrames.push_back(std::strtoull(list.substr(0, comma).c_str(), nullptr, 0));
             list = comma == std::string::npos ? std::string() : list.substr(comma + 1);
         }
-        w.captureDir = env("SHREK_CAPTURE_DIR");
+        w.captureDir = captureDir;
         w.hidden = w.captureScene = env("SHREK_HIDDEN") == "1";
         bozo::app::Game game;
         game.run = [&] {

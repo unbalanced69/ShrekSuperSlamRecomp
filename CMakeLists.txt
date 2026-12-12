@@ -119,6 +119,7 @@ target_compile_definitions(shrek-recomp PRIVATE SHREK_SDRDRV_BASE=${SHREK_SDRDRV
 # SHREK_APP: the window, the PC's controllers and the sound output (BozoEngine's SDL3 layer, downloaded at configure).
 if(SHREK_APP)
   target_link_libraries(shrek-recomp PRIVATE bozo_app)
+  target_sources(shrek-recomp PRIVATE src/launcher.cpp) # the screen before the game (src/launcher.h)
   target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=1)
 else()
   target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=0)
