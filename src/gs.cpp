@@ -987,15 +987,20 @@ namespace shrek::gs
                 --traceLeft;
                 std::fprintf(stderr,
                              "[shrek:gs] prim %u ctx %u fbp 0x%x psm 0x%x (%d,%d z%u)-(%d,%d z%u) rgba %08x tme %d fst %d abe %d "
-                             "test %llx zbuf %llx alpha %llx tex0 %llx xyoff %llx scissor %llx depth %d/%d mask %x\n",
+                             "test %llx zbuf %llx alpha %llx tex0 %llx xyoff %llx scissor %llx depth %d/%d mask %x vu1 %x@%x\n",
                              type, static_cast<unsigned>(bitsOf(a, 9, 1)), fbp, static_cast<unsigned>(bitsOf(c.frame, 24, 6)),
                              v[0].x / 16, v[0].y / 16, v[0].z, v[count - 1].x / 16, v[count - 1].y / 16, v[count - 1].z,
                              v[count - 1].rgba, tme, fst, abe, (unsigned long long)c.test, (unsigned long long)c.zbuf,
                              (unsigned long long)c.alpha, (unsigned long long)c.tex0, (unsigned long long)c.xyoffset,
-                             (unsigned long long)c.scissor, m.depthTest, m.depthWrite, m.colourMask);
+                             (unsigned long long)c.scissor, m.depthTest, m.depthWrite, m.colourMask,
+                             shrek::vu1::programStart(), shrek::vu1::programPc());
                 for (uint32_t k = 0; k < count; ++k)
                     std::fprintf(stderr, "    v%u (%.1f,%.1f z%u) rgba %08x st %g %g q %g uv %u %u\n", k, v[k].x / 16.0, v[k].y / 16.0,
                                  v[k].z, v[k].rgba, v[k].s, v[k].t, v[k].q, v[k].u, v[k].v);
+                // SHREK_VU_DUMP=folder with SHREK_GS_DUMP_PROG=start: VU1's memory, once, at that program's first traced draw.
+                static const long dumpProg = [] { const char *e = std::getenv("SHREK_GS_DUMP_PROG"); return e ? std::strtol(e, nullptr, 16) : -1l; }();
+                if (dumpProg >= 0 && shrek::vu1::programStart() == static_cast<uint32_t>(dumpProg))
+                    shrek::vu1::dump("traced draw of SHREK_GS_DUMP_PROG");
             }
             if (type == 6)
             {

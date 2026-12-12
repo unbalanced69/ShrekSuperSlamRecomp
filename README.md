@@ -8,7 +8,8 @@ not an emulator. **No game data is in this repository**: you build it from your 
 
 Early bring-up. In a window the intro movies play and the front end's menus draw in full (VIF1, VU0/VU1 microcode and
 the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound plays: the
-disc's SDRDRV runs translated on BozoEngine's libsd and mixer. Gameplay is untested. See "Known gaps".
+disc's SDRDRV runs translated on BozoEngine's libsd and mixer. Matches play (checked with a scripted Melee match):
+the 3D arenas and characters draw, but run somewhat below full speed. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -61,6 +62,8 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_GS_DMA=N`, `SHREK_GS_TRACE=N`, `SHREK_GS_UPLOADS=N`, `SHREK_GS_TRACE_AT=frame` | trace N DMA tags / primitives / image uploads from a frame (in a window) |
 | `SHREK_GS_NO_AUX=1` | leave out draws into the picture from off-screen images (NGL's glow) |
 | `SHREK_GS_DUMP=folder` | write the first 200 textures decoded (from `SHREK_GS_TRACE_AT`) as PNGs |
+| `SHREK_VU_DUMP=folder`, `SHREK_GS_DUMP_PROG=hex` | write VU1's code and data memory at that VU1 program's first traced draw |
+| `SHREK_VU_STALLS=0` | no VU pipeline stalls (flags then seen 4 instruction pairs late; for comparisons) |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 
 ## How it fits together
@@ -69,8 +72,8 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 - `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
   Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
 - `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
-- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU interpreter (VU1, and NGL's VU0 programs)
-  and the GS translator, taken
+- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU interpreter (VU1, and NGL's VU0 programs;
+  pipeline stalls and flag timing modelled by cycle) and the GS translator, taken
   from the Kung Fu Fighting port (MIT, see `THIRD_PARTY.md`).
 - `src/display.cpp` — the window's frame: the GS translator's picture published, the game held to 60 frames a second.
 - `src/sound.cpp` — the disc's SDRDRV.IRX, translated to C++ at build time, on BozoEngine's native libsd.
@@ -80,6 +83,8 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 - Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
   (`SHREK_GS_STATS=1`).
+- Matches run below 60 fps on a fast PC (the game slows with them): the VU1 microcode is interpreted. Translating it
+  to C++ at build time, as the Kung Fu Fighting port does, is the next step.
 - Controller input in the window and the memory card are untested.
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 

@@ -23,6 +23,9 @@ namespace shrek::vu1
     uint32_t codes(const uint8_t *data, uint32_t bytes, bool &interrupted);
     // The last MARK VIFcode's immediate: VIF1_MARK.
     uint32_t mark();
+    // The running (or last) VU1 program's start and current pair, in bytes (traces).
+    uint32_t programStart();
+    uint32_t programPc();
     // A VU0 microprogram (VCALLMS / VCALLMSR) run by the same interpreter: VU0's registers from and back to the EE's
     // COP2 state in ctx, its 4 KB data memory (`data`, updated) and code memory (`code`), from byte address pcBytes.
     void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes);

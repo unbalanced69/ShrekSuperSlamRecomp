@@ -45,11 +45,19 @@ namespace shrek::vu1
             uint32_t r = 0x3F800000u;
             uint32_t clip = 0, status = 0;
             uint16_t mac = 0;
-            std::array<uint16_t, 4> macHistory{}; // the MAC flags of the last 4 pairs (FMAND's delay)
-            uint32_t macAt = 0;
-            std::array<uint32_t, 4> clipHistory{}; // the clip flag after each of the last 4 pairs (FC*'s delay)
+            // The pipeline's timing, in cycles (one a pair, more when a pair stalls): a pair issues once the vector
+            // registers it reads are written (4 cycles after the writer issued, field by field), and the flags an
+            // instruction sets are seen by the FC* / FS* / FM* instructions issued 4 cycles after it. NGL's clipper
+            // reads the clip flag 3 pairs after a CLIP, behind a register stall of 2 cycles; its particles read the
+            // sign flags of two SUBs 4 pairs after each.
+            uint64_t cycle = 0, now = 0;              // the last pair's issue cycle; the running pair's
+            std::array<std::array<uint64_t, 4>, 32> ready{}; // when each vf field's pending write lands
+            struct Flags { uint64_t at; uint32_t clip, status; uint16_t mac; };
+            std::array<Flags, 8> flagRing{}; // the flags after each of the last 8 pairs, and when they are seen
+            uint32_t flagAt = 0;
             float pendingQ = 0;
-            int qDelay = 0;
+            bool qPending = false; // a DIV / SQRT / RSQRT in flight: Q becomes pendingQ at cycle qAt
+            uint64_t qAt = 0;
             alignas(16) uint8_t mem[16384] = {};
             uint32_t micro[4096] = {}; // 2048 pairs: lower at even, upper at odd
             uint32_t tpc = 0;          // where the last program stopped (MSCNT)
@@ -190,6 +198,8 @@ namespace shrek::vu1
         std::array<Step, 4096> g_steps{};
         uint32_t g_stepAt = 0;
         const bool g_stepTrace = std::getenv("SHREK_VU_DUMP") != nullptr;
+        // SHREK_VU_STALLS=0: no pair waits for the registers it reads (Unit::cycle); flags are then seen 4 pairs late.
+        const bool g_stalls = [] { const char *e = std::getenv("SHREK_VU_STALLS"); return !(e && e[0] == '0'); }();
         Vec &memVec(uint32_t qw) { return *reinterpret_cast<Vec *>((*g_unit).mem + 16 * (qw & Unit::qwMask)); }
         uint32_t &memWord(uint32_t qw, int field) { return reinterpret_cast<uint32_t *>((*g_unit).mem + 16 * (qw & Unit::qwMask))[field]; }
 
@@ -393,6 +403,8 @@ namespace shrek::vu1
             __m128 (*arith)(const Decoded &) = nullptr; // kUpperArith: the operation, specialised (arithFor)
             int32_t imm = 0;
             uint32_t target = 0;
+            // The vector registers the pair reads and writes, with their fields (bit 0 x .. bit 3 w): the stalls.
+            uint8_t readReg[3] = {}, readMask[3] = {}, writeReg[2] = {}, writeMask[2] = {};
         };
         std::array<Decoded, 2048> g_decoded;
 
@@ -485,6 +497,53 @@ namespace shrek::vu1
             {1, 2}, {3, 2}, {1, 3}, {3, 3}, {0, 0}, {2, 0}, {4, 0}, {5, 0}, {1, 0}, {3, 0}, {-1, 0}, {6, 0}};
         constexpr int8_t kAccQ[8][2] = {{0, 2}, {2, 2}, {0, 3}, {2, 3}, {1, 2}, {3, 2}, {1, 3}, {3, 3}};
         // A pair decoded; constexpr: the generated programs (vu1_programs.inc) decode theirs at compile time.
+        // Decoded::readReg / writeReg: which vector registers' fields the pair's instructions read and write.
+        constexpr void decodeHazards(Decoded &d, uint32_t lo, uint32_t up)
+        {
+            auto fields = [](uint32_t dest) -> uint8_t { // the dest bits (x is bit 3) as field bits (x is bit 0)
+                return static_cast<uint8_t>(((dest >> 3) & 1u) | ((dest >> 1) & 2u) | ((dest << 1) & 4u) | ((dest << 3) & 8u));
+            };
+            int reads = 0, writes = 0;
+            auto read = [&](uint32_t reg, uint8_t mask) {
+                if ((reg & 31u) && mask && reads < 3) { d.readReg[reads] = static_cast<uint8_t>(reg & 31u); d.readMask[reads++] = mask; }
+            };
+            auto write = [&](uint32_t reg, uint8_t mask) {
+                if ((reg & 31u) && mask && writes < 2) { d.writeReg[writes] = static_cast<uint8_t>(reg & 31u); d.writeMask[writes++] = mask; }
+            };
+            const uint8_t dm = fields((up >> 21) & 0xFu);
+            const uint32_t ft = (up >> 16) & 31u, fs = (up >> 11) & 31u, fd = (up >> 6) & 31u, op = up & 0x3Fu;
+            if (op < 0x1C) { read(fs, dm); read(ft, static_cast<uint8_t>(1u << (up & 3u))); write(fd, dm); }   // the bc forms
+            else if (op < 0x28) { read(fs, dm); write(fd, dm); }                                                 // the Q / I forms
+            else if (op == 0x2E) { read(fs, 7); read(ft, 7); write(fd, 7); }                                     // OPMSUB
+            else if (op < 0x30) { read(fs, dm); read(ft, dm); write(fd, dm); }
+            else if (op >= 0x3C)
+            {
+                const uint32_t sp = ((up >> 6) & 0x1Fu) << 2 | (up & 3u);
+                if (sp <= 0x0F || (sp >= 0x18 && sp <= 0x1B)) { read(fs, dm); read(ft, static_cast<uint8_t>(1u << (up & 3u))); }
+                else if (sp <= 0x17 || sp == 0x1D) { read(fs, dm); write(ft, dm); } // ITOF, FTOI, ABS
+                else if (sp == 0x1F) { read(fs, 7); read(ft, 8); }                  // CLIP
+                else if (sp == 0x2E) { read(fs, 7); read(ft, 7); }                  // OPMULA
+                else if (sp >= 0x28 && sp <= 0x2D) { read(fs, dm); read(ft, dm); }
+                else if (sp != 0x2F) read(fs, dm);                                    // the ACC Q / I forms
+            }
+            if ((up >> 31) & 1u)
+                return; // LOI: the lower word is data
+            const uint8_t lm = fields((lo >> 21) & 0xFu);
+            const uint32_t is = (lo >> 11) & 31u, it = (lo >> 16) & 31u;
+            const uint8_t sf = static_cast<uint8_t>(1u << ((lo >> 21) & 3u)), tf = static_cast<uint8_t>(1u << ((lo >> 23) & 3u));
+            switch (d.lk)
+            {
+            case kMove: read(is, lm); write(it, lm); break;
+            case kMr32: read(is, 15); write(it, lm); break;
+            case kLq: case kLqi: case kLqd: case kMfir: write(it, lm); break;
+            case kSq: case kSqi: case kSqd: read(is, lm); break;
+            case kDiv: case kRsqrt: read(is, sf); read(it, tf); break;
+            case kSqrt: read(it, tf); break;
+            case kMtir: read(is, sf); break;
+            default: break;
+            }
+        }
+
         constexpr Decoded decodePair(uint32_t lo, uint32_t up, uint32_t pc)
         {
             Decoded d;
@@ -540,6 +599,7 @@ namespace shrek::vu1
                     d.xreg = (lo >> 16) & 15u;
                 }
             }
+            decodeHazards(d, lo, up);
             return d;
         }
 
@@ -619,13 +679,19 @@ namespace shrek::vu1
 
         float efuField(const Vec &s, uint32_t w) { return s.f[(w >> 21) & 3u]; }
 
-        // The clip flag FC* instructions see: CLIP's result is 4 pairs late, as the MAC flags' (SHREK_VU_CLIPDELAY=0..4).
-        uint32_t clipRead()
+        // The flags the running pair's FC* / FS* / FM* instruction sees: the newest already landed (Unit::cycle).
+        const Unit::Flags &flagsSeen()
         {
-            static const uint32_t back = [] { const char *e = std::getenv("SHREK_VU_CLIPDELAY"); return e ? uint32_t(std::atoi(e)) : 4u; }();
             const Unit &v = (*g_unit);
-            return back ? v.clipHistory[(v.macAt - back) & 3u] : v.clip;
+            for (uint32_t k = 1; k < 8; ++k)
+            {
+                const Unit::Flags &e = v.flagRing[(v.flagAt - k) & 7u];
+                if (e.at <= v.now)
+                    return e;
+            }
+            return v.flagRing[v.flagAt & 7u];
         }
+        uint32_t clipRead() { return flagsSeen().clip; }
 
         // The lower instruction of a pair. Returns a branch target (byte address) or -1.
         int64_t lower(uint32_t w, uint32_t pc, bool loi)
@@ -684,10 +750,11 @@ namespace shrek::vu1
                     else
                         r = t != 0.0f ? s / std::sqrt(std::fabs(t)) : kFloatMax;
                     v.pendingQ = clampF(r);
-                    v.qDelay = sp == 0x3A ? 13 : 7;
+                    v.qPending = true;
+                    v.qAt = v.now + (sp == 0x3A ? 13 : 7);
                     return -1;
                 }
-                case 0x3B: if (v.qDelay) { v.q = v.pendingQ; v.qDelay = 0; } return -1; // WAITQ
+                case 0x3B: return -1; // WAITQ: the pair waited for Q (pairStep)
                 case 0x3C: setVi(it, asU(v.vf[is].f[(w >> 21) & 3u])); return -1;      // MTIR
                 case 0x3D: { Vec r; const float x = asF(static_cast<uint32_t>(static_cast<int32_t>(s16(vi(is))))); for (float &f : r.f) f = x; setVf(it, r); return -1; } // MFIR
                 case 0x3E: { for (int f = 0; f < 4; ++f) if (has(dest, f)) { setVi(it, memWord(vi(is), f)); break; } return -1; } // ILWR
@@ -740,22 +807,27 @@ namespace shrek::vu1
                 return -1;
             }
             case 0x10: v.vi[1] = (clipRead() & 0xFFFFFFu) == (w & 0xFFFFFFu); return -1;  // FCEQ
-            case 0x11: v.clip = w & 0xFFFFFFu; v.clipHistory.fill(v.clip); return -1;   // FCSET
+            case 0x11: v.clip = w & 0xFFFFFFu; for (Unit::Flags &e : v.flagRing) e.clip = v.clip; return -1; // FCSET
             case 0x12: v.vi[1] = (clipRead() & w & 0xFFFFFFu) != 0; return -1;           // FCAND
             case 0x13: v.vi[1] = ((clipRead() | w) & 0xFFFFFFu) == 0xFFFFFFu; return -1; // FCOR
             case 0x14: case 0x15: case 0x16: case 0x17: // FSEQ, FSSET, FSAND, FSOR (imm12)
             {
                 const uint32_t imm12 = ((w >> 10) & 0x800u) | (w & 0x7FFu);
-                if (op == 0x14) setVi(it, (v.status & 0xFFFu) == imm12);
-                else if (op == 0x15) v.status = (v.status & 0x3Fu) | (imm12 & 0xFC0u);
-                else if (op == 0x16) setVi(it, v.status & imm12);
-                else setVi(it, v.status | imm12);
+                const uint32_t status = flagsSeen().status;
+                if (op == 0x14) setVi(it, (status & 0xFFFu) == imm12);
+                else if (op == 0x15)
+                {
+                    v.status = (v.status & 0x3Fu) | (imm12 & 0xFC0u);
+                    for (Unit::Flags &e : v.flagRing) // the sticky flags set now, for the delayed reads too
+                        e.status = (e.status & 0x3Fu) | (imm12 & 0xFC0u);
+                }
+                else if (op == 0x16) setVi(it, status & imm12);
+                else setVi(it, status | imm12);
                 return -1;
             }
-            case 0x18: case 0x1A: case 0x1B: // FMEQ, FMAND, FMOR: the MAC flags of 4 pairs earlier
+            case 0x18: case 0x1A: case 0x1B: // FMEQ, FMAND, FMOR: the MAC flags landed (flagsSeen)
             {
-                static const uint32_t macBack = [] { const char *e = std::getenv("SHREK_VU_MACDELAY"); return e ? uint32_t(std::atoi(e)) : 4u; }();
-                const uint16_t mac = v.macHistory[(v.macAt - macBack) & 3u];
+                const uint16_t mac = flagsSeen().mac;
                 if (op == 0x18) setVi(it, vi(is) == mac);
                 else if (op == 0x1A) setVi(it, vi(is) & mac);
                 else setVi(it, vi(is) | mac);
@@ -843,10 +915,11 @@ namespace shrek::vu1
                 else
                     r = t != 0.0f ? s / std::sqrt(std::fabs(t)) : kFloatMax;
                 v.pendingQ = clampF(r);
-                v.qDelay = d.lk == kRsqrt ? 13 : 7;
+                v.qPending = true;
+                v.qAt = v.now + (d.lk == kRsqrt ? 13 : 7);
                 return -1;
             }
-            case kWaitq: if (v.qDelay) { v.q = v.pendingQ; v.qDelay = 0; } return -1;
+            case kWaitq: return -1; // the pair waited for Q (pairStep)
             case kB: return static_cast<int64_t>(d.target);
             case kBal: setVi(d.it, (pc + 16) / 8); return static_cast<int64_t>(d.target);
             case kJr: return static_cast<int64_t>(vi(d.is)) * 8;
@@ -882,15 +955,24 @@ namespace shrek::vu1
         {
             Unit &v = (*g_unit);
             ++r.pairs;
-            // Q's pending result lands; a DIV / SQRT / RSQRT issued while the divider is busy waits for it, and so
+            // When the pair issues: the cycle after the last, or later while a vector register it reads is still
+            // being written (Unit::cycle). A DIV / SQRT / RSQRT issued while the divider is busy waits for it, and so
             // does a WAITQ: it stalls the whole pair, so the upper instruction beside it reads the new Q (KFF's
-            // clipper: WAITQ | MULq interpolating each clipped edge).
-            if (v.qDelay && --v.qDelay == 0)
-                v.q = v.pendingQ;
-            if (v.qDelay && !((up >> 31) & 1u) && (d.lk == kDiv || d.lk == kSqrt || d.lk == kRsqrt || d.lk == kWaitq))
+            // clipper: WAITQ | MULq interpolating each clipped edge). Then Q's pending result lands.
+            uint64_t at = v.cycle + 1;
+            if (g_stalls)
+                for (int k = 0; k < 3; ++k)
+                    if (d.readMask[k])
+                        for (int f = 0; f < 4; ++f)
+                            if ((d.readMask[k] >> f) & 1u)
+                                at = std::max(at, v.ready[d.readReg[k]][f]);
+            if (v.qPending && !((up >> 31) & 1u) && (d.lk == kDiv || d.lk == kSqrt || d.lk == kRsqrt || d.lk == kWaitq))
+                at = std::max(at, v.qAt);
+            v.cycle = v.now = at;
+            if (v.qPending && at >= v.qAt)
             {
                 v.q = v.pendingQ;
-                v.qDelay = 0;
+                v.qPending = false;
             }
             UpperResult u;
             __m128 arithResult = _mm_setzero_ps();
@@ -907,10 +989,12 @@ namespace shrek::vu1
                 commitArith<Flags>(d, arithResult);
             else if (kind == kUpperScalar)
                 commitUpper(u);
-            v.clipHistory[v.macAt & 3u] = v.clip;
-            if (Flags)
-                v.macHistory[v.macAt & 3u] = v.mac;
-            ++v.macAt;
+            v.flagRing[v.flagAt++ & 7u] = Unit::Flags{at + 4, v.clip, v.status, v.mac};
+            for (int k = 0; k < 2; ++k)
+                if (d.writeMask[k])
+                    for (int f = 0; f < 4; ++f)
+                        if ((d.writeMask[k] >> f) & 1u)
+                            v.ready[d.writeReg[k]][f] = at + 4;
             if (loi)
                 v.i = asF(lo);
             v.vi[0] = 0;
@@ -1318,6 +1402,8 @@ namespace shrek::vu1
     }
 
     uint32_t mark() { return g_mark; }
+    uint32_t programStart() { return g_programStart; }
+    uint32_t programPc() { return g_pc; }
 
     void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes)
     {
@@ -1339,9 +1425,8 @@ namespace shrek::vu1
         u.status = ctx->vu0_status;
         u.mac = static_cast<uint16_t>(ctx->vu0_mac);
         u.clip = ctx->vu0_clip_flags;
-        u.macHistory.fill(u.mac);
-        u.clipHistory.fill(u.clip);
-        u.qDelay = 0;
+        u.flagRing.fill(Unit::Flags{u.cycle, u.clip, u.status, u.mac});
+        u.qPending = false;
         std::memcpy(u.mem, data, 4096);
         std::memcpy(u.micro, code, 4096);
         Unit *const previous = g_unit;
@@ -1349,8 +1434,9 @@ namespace shrek::vu1
         ++u.programs;
         interpret(pcBytes & 0xFF8u);
         g_unit = previous;
-        if (u.qDelay > 0) // a DIV still in flight lands as the program ends
+        if (u.qPending) // a DIV still in flight lands as the program ends
             u.q = u.pendingQ;
+        u.qPending = false;
         for (int k = 1; k < 32; ++k)
             std::memcpy(ctx->vu0_vf[k].f, u.vf[k].f, 16);
         for (int k = 1; k < 16; ++k)
