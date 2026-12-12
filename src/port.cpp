@@ -49,6 +49,15 @@ namespace
     {
         const uint32_t ra = ctx->r[31].uw[0];
         func_0x320e98(rdram, ctx, rt);
+        // SHREK_UNLOCK_ALL=1 (checks of every arena and character): the game's own developer switch, [Game]
+        // UnlockEverything in its options table (0x4e2450: bool, "Game", "UnlockEverything", 0x4b754c), which the
+        // retail disc has no options file to set. Set every frame; nothing is written to the memory card for it.
+        static const bool unlockAll = [] { const char *e = std::getenv("SHREK_UNLOCK_ALL"); return e && *e == '1'; }();
+        if (unlockAll)
+        {
+            const uint32_t on = 1;
+            std::memcpy(rdram + 0x4b754cu, &on, 4);
+        }
         // SHREK_FRAME_CLOCK=1: every 60 frames, the EE time and vblanks they took (pacing checks).
         static const bool clockLog = [] { const char *e = std::getenv("SHREK_FRAME_CLOCK"); return e && *e == '1'; }();
         if (clockLog)

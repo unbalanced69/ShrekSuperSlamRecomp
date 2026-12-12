@@ -70,6 +70,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_GS_CHECK_REUSE=1` | with `SHREK_GS_STATS=1`: decode every texture reused from unchanged bytes anyway and count differences |
 | `SHREK_VU_STALLS=0` | no VU pipeline stalls (flags then seen 4 instruction pairs late; for comparisons) |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
+| `SHREK_UNLOCK_ALL=1` | turn on the game's own developer switch that unlocks every arena and character (checks; not saved to the card) |
 | `PS2X_USER_DIR=folder` | use that folder instead of `%APPDATA%\ShrekSuperSlam_Recomp` (tests) |
 
 ## Launcher
@@ -128,6 +129,9 @@ the video settings in `video.ini`.
   (`SHREK_GS_STATS=1`).
 - Memory cards are folders of files, not raw `.mcd` card images (emulators cannot read them directly).
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
+- Melee in Gepetto's Workshop stops a few seconds into the match: the game's own fatal error, "max limit of objects
+  removed from the world (100)" (its physics removes the same objects again and again at the start). The other 15
+  arenas play.
 
 ## Contributing
 

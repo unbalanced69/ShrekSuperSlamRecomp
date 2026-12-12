@@ -257,7 +257,7 @@ namespace shrek::gs
         {
             uint64_t chains = 0, normal = 0, qwords = 0, packets = 0, imageQwords = 0, uploads = 0, copies = 0;
             uint64_t prims[8] = {}, primTextured = 0, primBlended = 0, vertices = 0, draws = 0, published = 0;
-            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, softwareDraws = 0, textureReuses = 0, reuseChecks = 0, reuseDifferences = 0, vifInterrupts = 0, vifStartedStalled = 0;
+            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, softwareDraws = 0, depthAliasDraws = 0, textureReuses = 0, reuseChecks = 0, reuseDifferences = 0, vifInterrupts = 0, vifStartedStalled = 0;
             std::map<uint32_t, uint64_t> vifCodes;
             std::map<uint32_t, uint64_t> registers, fbps, texPsm, uploadPsm, flags;
             std::map<std::string, uint64_t> notes;
@@ -323,6 +323,7 @@ namespace shrek::gs
             // The buffer this frame is drawn into (the first draw into a screen-sized buffer that is not its own Z
             // buffer) and the last frame's: the picture the renderer draws, and its previous presentation.
             uint32_t mainFbp = kNoFbp, lastMainFbp = kNoFbp;
+            uint64_t mainFrame = 0, mainZbuf = 0; // its FRAME and ZBUF registers (the Z buffer the GPU's depth stands for)
             // Off-screen buffers the GPU holds (FBP -> the renderer's auxiliary image, and the frame it was last drawn):
             // those drawn from the frame or from another of them (NGL's glow: the frame shrunk through 256 x 224 ...
             // 32 x 28 and added back). Other off-screen draws are made into the GS memory (src: softwareDraw), where the
@@ -830,6 +831,78 @@ namespace shrek::gs
                 ++g->counts.softwareDraws;
         }
 
+        // An untextured sprite into another buffer whose colour or Z lands in the frame's Z buffer: there it is depth, and
+        // the GPU's depth buffer stands for that memory. NGL clears its 512 x 448 Z24 buffer (ZBP 0) after the sky with
+        // one 512 x 224 pass: colour 1 into FBP 0 (Z rows 0-223, as CT32 over Z24 bytes) and Z 1 into ZBP 0x38 (rows
+        // 224-447). Written to the GPU's depth as a depth-only sprite at those rows; the draw itself goes on as before.
+        // Same buffer width only (the rows then follow from the page offset); a constant value, so the CT32 and Z page
+        // layouts need no mapping.
+        void depthAlias(const VertexIn *v, const Context &c)
+        {
+            const uint32_t mainZbp = static_cast<uint32_t>(bitsOf(g->mainZbuf, 0, 9));
+            const uint32_t width = static_cast<uint32_t>(bitsOf(g->mainFrame, 16, 6)); // in 64-pixel units: pages a row
+            const uint32_t zpsm = static_cast<uint32_t>(bitsOf(g->mainZbuf, 24, 4));
+            const uint32_t zMax = zpsm == 0 ? 0xFFFFFFFFu : zpsm == 1 ? 0xFFFFFFu : 0xFFFFu;
+            if (width == 0 || bitsOf(c.frame, 16, 6) != width || zpsm > 2)
+                return;
+            const uint32_t rows = static_cast<uint32_t>(g->screen.height), pages = (rows + 31u) / 32u * width;
+            // The pieces: the colour (CT32 / CT24, its RGB the Z's bytes) and the draw's own Z (written, any test).
+            struct Piece { uint32_t base; uint32_t value; } pieces[2];
+            int n = 0;
+            const uint32_t fpsm = static_cast<uint32_t>(bitsOf(c.frame, 24, 6));
+            const uint32_t fbp = static_cast<uint32_t>(bitsOf(c.frame, 0, 9));
+            if ((fpsm == CT32 || fpsm == CT24) && zpsm != 2 && bitsOf(c.frame, 32, 32) == 0)
+                pieces[n++] = Piece{fbp, v[1].rgba};
+            const uint32_t zbp = static_cast<uint32_t>(bitsOf(c.zbuf, 0, 9)), dzpsm = static_cast<uint32_t>(bitsOf(c.zbuf, 24, 4));
+            if (bitsOf(c.test, 16, 1) && bitsOf(c.test, 17, 2) == 1 && !bitsOf(c.zbuf, 32, 1) && (dzpsm == 2) == (zpsm == 2))
+                pieces[n++] = Piece{zbp, v[1].z};
+            const int32_t ox = static_cast<int32_t>(bitsOf(c.xyoffset, 0, 16)), oy = static_cast<int32_t>(bitsOf(c.xyoffset, 32, 16));
+            int32_t x0 = (std::min(v[0].x, v[1].x) - ox + 15) >> 4, x1 = (std::max(v[0].x, v[1].x) - ox + 15) >> 4;
+            int32_t y0 = (std::min(v[0].y, v[1].y) - oy + 15) >> 4, y1 = (std::max(v[0].y, v[1].y) - oy + 15) >> 4;
+            x0 = std::max<int32_t>(x0, static_cast<int32_t>(bitsOf(c.scissor, 0, 11)));
+            x1 = std::min<int32_t>(x1, static_cast<int32_t>(bitsOf(c.scissor, 16, 11)) + 1);
+            y0 = std::max<int32_t>(y0, static_cast<int32_t>(bitsOf(c.scissor, 32, 11)));
+            y1 = std::min<int32_t>(y1, static_cast<int32_t>(bitsOf(c.scissor, 48, 11)) + 1);
+            if (x0 >= x1 || y0 >= y1)
+                return;
+            for (int k = 0; k < n; ++k)
+            {
+                const Piece &p = pieces[k];
+                if (p.base < mainZbp || p.base >= mainZbp + pages || (p.base - mainZbp) % width != 0)
+                    continue;
+                const int32_t shift = static_cast<int32_t>((p.base - mainZbp) / width * 32u);
+                const int32_t top = std::min<int32_t>(y0 + shift, static_cast<int32_t>(rows)), bottom = std::min<int32_t>(y1 + shift, static_cast<int32_t>(rows));
+                if (top >= bottom)
+                    continue;
+                render::Material m;
+                m.textured = false;
+                m.directColour = true;
+                m.blend = render::Material::Blend::Opaque;
+                m.depthTest = false;
+                m.depthWrite = true;
+                m.colourMask = 0;
+                m.frameWidth = static_cast<uint32_t>(g->screen.width);
+                m.frameHeight = static_cast<uint32_t>(g->screen.height);
+                auto corner = [&](int32_t x, int32_t y) {
+                    render::Vertex o;
+                    o.x = static_cast<float>(x) + g->screen.originX;
+                    o.y = static_cast<float>(y) + g->screen.originY;
+                    o.z = static_cast<float>(p.value & zMax);
+                    return o;
+                };
+                flushBatch();
+                std::memcpy(g->batchBytes.data(), &m, sizeof(m));
+                g->batchMaterial = m;
+                g->batchTexture = nullptr;
+                g->batchOpen = true;
+                const render::Vertex q0 = corner(x0, top), q1 = corner(x1, top), q2 = corner(x0, bottom), q3 = corner(x1, bottom);
+                g->batch.insert(g->batch.end(), {q0, q1, q2, q1, q3, q2});
+                flushBatch();
+                if (g->stats)
+                    ++g->counts.depthAliasDraws;
+            }
+        }
+
         // One primitive's vertices (a triangle's three, a sprite's two, a line's two), drawn.
         void emit(const VertexIn *v, uint32_t count, uint32_t type)
         {
@@ -852,7 +925,11 @@ namespace shrek::gs
                 const uint32_t scissorW = static_cast<uint32_t>(bitsOf(c.scissor, 16, 11) - bitsOf(c.scissor, 0, 11)) + 1u;
                 const uint32_t scissorH = static_cast<uint32_t>(bitsOf(c.scissor, 48, 11) - bitsOf(c.scissor, 32, 11)) + 1u;
                 if (fbp != static_cast<uint32_t>(bitsOf(c.zbuf, 0, 9)) && scissorW >= 256 && scissorH >= 200 && bitsOf(c.frame, 16, 6) >= 4)
+                {
                     g->mainFbp = fbp;
+                    g->mainFrame = c.frame;
+                    g->mainZbuf = c.zbuf;
+                }
             }
             if (!g->draw)
                 return;
@@ -863,6 +940,8 @@ namespace shrek::gs
             }
             beginFrameIfNeeded(c);
             const bool toMain = g->mainFbp == kNoFbp || fbp == g->mainFbp;
+            if (!toMain && type == 6 && count == 2 && !tme)
+                depthAlias(v, c);
             // A texture at a buffer the GPU holds: the frame so far (0), the last frame (kPreviousFrame), an auxiliary
             // image. -1: one in the GS memory.
             const uint32_t sourceTbp = static_cast<uint32_t>(bitsOf(c.tex0, 0, 14));
@@ -896,6 +975,16 @@ namespace shrek::gs
                 for (uint32_t k = 0; k < count; ++k)
                     if ((v[k].z > 0xF00000u && bitsOf(c.zbuf, 24, 4) == 2) || v[k].x < 1600 * 16 || v[k].x > 2500 * 16)
                         shrek::vu1::dump("triangle fan vertex beyond the frustum");
+            if (type == 4 && count == 3)
+            {
+                // A triangle whose depths mix wrapped-negative (behind the camera) and ordinary ones: one the clipper
+                // should have clipped (SHREK_VU_DUMP: VU1 dumped there).
+                bool behind = false, front = false;
+                for (uint32_t k = 0; k < count; ++k)
+                    (v[k].z >= 0xFF000000u ? behind : front) |= v[k].z >= 0xFF000000u || v[k].z < 0x01000000u;
+                if (behind && front)
+                    shrek::vu1::dump("triangle strip vertex behind the camera");
+            }
 
             // The draw's material.
             render::Material m;
@@ -1953,7 +2042,7 @@ namespace shrek::gs
                std::to_string(s.vifStartedStalled) + "\n";
         out += "[shrek:gs] XGKICKs " + std::to_string(s.kicks) + ", GIF chain releases " + std::to_string(s.gifReleases) +
                ", draws from GPU images " + std::to_string(s.previousFrameDraws) + ", off-screen sprites into GS memory " +
-               std::to_string(s.softwareDraws) + ", auxiliary images " + std::to_string(g->aux.size()) +
+               std::to_string(s.softwareDraws) + ", into its Z buffer " + std::to_string(s.depthAliasDraws) + ", auxiliary images " + std::to_string(g->aux.size()) +
                ", TEXFLUSH " + std::to_string(g->texflushes) + "\n" + shrek::vu1::statsReport();
         map("registers", s.registers);
         map("frame buffers (FBP)", s.fbps);

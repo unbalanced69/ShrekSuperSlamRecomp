@@ -370,14 +370,16 @@ namespace shrek::vu1
                 v.clip = u.clipValue;
             if (!u.writes)
                 return;
+            // vf0 keeps its value, but the operation still sets the MAC and status flags: NGL tests a sphere against
+            // planes with MADDw vf0 / MSUBw vf0 and reads only the flags (FSAND, FMAND).
+            const bool keep = !u.toAcc && u.reg == 0;
             Vec &d = u.toAcc ? v.acc : v.vf[u.reg];
-            if (!u.toAcc && u.reg == 0)
-                return;
             uint16_t mac = 0;
             for (int f = 0; f < 4; ++f)
                 if (has(u.dest, f))
                 {
-                    d.f[f] = u.value.f[f];
+                    if (!keep)
+                        d.f[f] = u.value.f[f];
                     if (u.setsMac)
                     {
                         if (u.value.f[f] == 0.0f) mac |= 1u << (3 - f);
@@ -670,10 +672,12 @@ namespace shrek::vu1
         [[gnu::always_inline]] inline void commitArith(const Decoded &d, __m128 r)
         {
             Unit &v = (*g_unit);
-            if (!d.toAcc && d.fd == 0)
-                return; // vf0: no write, no flags
-            float *dst = d.toAcc ? v.acc.f : v.vf[d.fd].f;
-            _mm_storeu_ps(dst, blend(d.dest, r, _mm_loadu_ps(dst)));
+            // vf0: no write, but the flags all the same (commitUpper).
+            if (d.toAcc || d.fd != 0)
+            {
+                float *dst = d.toAcc ? v.acc.f : v.vf[d.fd].f;
+                _mm_storeu_ps(dst, blend(d.dest, r, _mm_loadu_ps(dst)));
+            }
             if (Flags && d.setsMac)
                 setFlags(v, d.dest, r);
         }
