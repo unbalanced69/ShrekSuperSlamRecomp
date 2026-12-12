@@ -270,6 +270,14 @@ namespace shrek::gs
             std::vector<std::pair<uint32_t, uint32_t>> pages; // (page, generation)
             uint32_t clutVersion = 0;
             uint64_t lastUsed = 0;
+            // The last decodes of this texture by their bytes (hashed): NGL uploads its textures again and again into
+            // the same GS memory, so a texture whose pages were written keeps its decode, and the GPU its copy, while
+            // the bytes are the same; a slot taking turns between a few textures keeps each. Each variant has its own
+            // GPU key (the texture's key and its index), so a new content takes the least recently used variant's
+            // place, on the GPU too: at most kVariants copies a texture.
+            static constexpr uint32_t kVariants = 4;
+            struct Variant { uint64_t content = 0; std::shared_ptr<render::Texture> texture; uint64_t lastUsed = 0; };
+            std::array<Variant, kVariants> variants;
         };
 
         struct State
@@ -301,12 +309,6 @@ namespace shrek::gs
             uint32_t clutVersion = 0;
 
             std::unordered_map<uint64_t, CachedTexture> textures;
-            // Decodes by their content: (the texture's key, its pages' bytes hashed). NGL uploads its textures again
-            // and again into the same GS memory: a texture whose pages were written keeps its decode (and the GPU its
-            // copy, under the content's key) while their bytes are the same, and one slot taking turns between
-            // textures keeps each.
-            struct ByContent { std::shared_ptr<render::Texture> texture; uint64_t lastUsed = 0; };
-            std::unordered_map<uint64_t, ByContent> byContent;
             uint64_t frameSerial = 0;
             std::map<uint32_t, uint64_t> drawnFbps; // primitives drawn into each frame buffer (FBP) this frame
             std::map<uint32_t, uint64_t> lastFbps;  // and in the frame before
@@ -432,7 +434,7 @@ namespace shrek::gs
             key = (tex0 & 0x3FFFFFFFFull) ^ (static_cast<uint64_t>(tcc) << 40) ^ (g->texa << 44) ^
                   (indexed ? (static_cast<uint64_t>(g->clutVersion) << 48) ^ (static_cast<uint64_t>(csa) << 41) : 0ull);
             key = key * 0x9E3779B97F4A7C15ull + 1;
-            // The bytes of the texture's pages, hashed (the decode's content key with the texture's own).
+            // The bytes of the texture's pages, hashed (CachedTexture::variants).
             auto contentKey = [&](const std::vector<std::pair<uint32_t, uint32_t>> &pages) {
                 uint64_t h = key;
                 for (const auto &[page, gen] : pages)
@@ -467,19 +469,24 @@ namespace shrek::gs
                 // Written since: a decode of the same bytes (this one, or an earlier) used again. SHREK_GS_CHECK_REUSE=1:
                 // decoded anyway and compared (the stats count differences).
                 static const bool checkReuse = [] { const char *e = std::getenv("SHREK_GS_CHECK_REUSE"); return e && *e == '1'; }();
-                if (auto c = g->byContent.find(contentKey(it->second.pages)); c != g->byContent.end() && checkReuse)
-                    reused = c->second.texture;
-                else if (c != g->byContent.end())
-                {
-                    for (auto &[page, gen] : it->second.pages)
-                        gen = g->local.generation[page];
-                    it->second.texture = c->second.texture;
-                    c->second.lastUsed = g->frameSerial;
-                    key = c->first;
-                    if (g->stats)
-                        ++g->counts.textureReuses;
-                    return c->second.texture;
-                }
+                const uint64_t content = contentKey(it->second.pages);
+                for (CachedTexture::Variant &variant : it->second.variants)
+                    if (variant.texture && variant.content == content)
+                    {
+                        if (checkReuse)
+                        {
+                            reused = variant.texture;
+                            break;
+                        }
+                        for (auto &[page, gen] : it->second.pages)
+                            gen = g->local.generation[page];
+                        it->second.texture = variant.texture;
+                        variant.lastUsed = g->frameSerial;
+                        key = variant.texture->key;
+                        if (g->stats)
+                            ++g->counts.textureReuses;
+                        return variant.texture;
+                    }
             }
 
             auto t = std::make_shared<render::Texture>();
@@ -524,16 +531,33 @@ namespace shrek::gs
                 cached.pages.emplace_back(p % kPages, g->local.generation[p % kPages]);
             static uint64_t versions = 0;
             t->version = ++versions;
-            t->key = contentKey(cached.pages);
+            {
+                // The variant this decode takes: the one with its bytes (SHREK_GS_CHECK_REUSE), an empty one, or the
+                // least recently used.
+                const uint64_t content = contentKey(cached.pages);
+                uint32_t slot = 0;
+                for (uint32_t k = 0; k < CachedTexture::kVariants; ++k)
+                {
+                    const CachedTexture::Variant &v = cached.variants[k];
+                    if (v.texture && v.content == content)
+                    {
+                        slot = k;
+                        break;
+                    }
+                    if (!v.texture || (cached.variants[slot].texture && v.lastUsed < cached.variants[slot].lastUsed))
+                        slot = k;
+                }
+                t->key = (key ^ (static_cast<uint64_t>(slot + 1) * 0xD6E8FEB86659FD93ull)) | 1u; // never 0 (the renderer's "no key")
+                cached.variants[slot] = CachedTexture::Variant{content, t, g->frameSerial};
+            }
             cached.texture = t;
             cached.lastUsed = g->frameSerial;
             if (reused && g->stats)
             {
                 ++g->counts.reuseChecks;
-                if (reused->rgba != t->rgba || reused->key != t->key)
+                if (reused->rgba != t->rgba)
                     ++g->counts.reuseDifferences;
             }
-            g->byContent[t->key] = State::ByContent{t, g->frameSerial};
             key = t->key;
             if (g->stats)
                 ++g->counts.texPsm[psm];
@@ -1888,8 +1912,6 @@ namespace shrek::gs
         {
             for (auto it = g->textures.begin(); it != g->textures.end();)
                 it = g->frameSerial - it->second.lastUsed > 3600 ? g->textures.erase(it) : std::next(it);
-            for (auto it = g->byContent.begin(); it != g->byContent.end();) // decodes by content: 10 s unused
-                it = g->frameSerial - it->second.lastUsed > 600 ? g->byContent.erase(it) : std::next(it);
         }
     }
 
