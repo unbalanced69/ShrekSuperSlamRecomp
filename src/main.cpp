@@ -199,6 +199,10 @@ int main(int argc, char **argv)
         id.bootElf = "SLUS_211.97";
         bozo::app::setIdentity(id);
         bozo::app::startLogging();
+        // The memory cards: the user folder's mc0 and mc1 when playing (saves kept between runs); a run with a pad
+        // script (a check) keeps fresh cards in memory unless --card-dir / SHREK_CARD_DIR names a folder.
+        if (opt.cardDir.empty() && opt.padScript.empty() && !bozo::app::userDirectory().empty())
+            host.libraries().mc.hostDirectory = bozo::app::userDirectory().string();
         bozo::app::video::loadAtStartup(1280, 960);
         if (fullscreen)
             bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;

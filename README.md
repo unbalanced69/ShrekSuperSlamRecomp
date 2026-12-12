@@ -35,7 +35,7 @@ BozoEngine's pinned SDL3 and Dear ImGui at configure time; `SHREK_APP=0` builds 
 ## Run
 
 ```sh
-./shrek.sh                                  # in a window (Esc quits, F11 / Alt+Enter fullscreen)
+./shrek.sh                                  # in a window (see Controls)
 ./shrek.sh --headless --frames 600          # no window, as fast as it runs, then a report
 SHREK_STATS=1 ./shrek.sh --headless --frames 600
 ```
@@ -46,7 +46,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `--iso` / `SHREK_ISO` | disc image to stream from (default: `disc.txt`'s `iso=`) |
 | `--frames` / `SHREK_FRAMES` | stop after N frames (0: run until the game ends) |
 | `--pad-script` / `SHREK_PAD_SCRIPT` | scripted controller input (BozoEngine pad script) |
-| `--card-dir` / `SHREK_CARD_DIR` | memory card folder |
+| `--card-dir` / `SHREK_CARD_DIR` | memory card folder (default: the user folder when playing, fresh cards in memory with a pad script) |
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
 | `--headless` / `SHREK_HEADLESS=1` | no window, no sound output, no input but a pad script |
 | `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
@@ -69,6 +69,24 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_GS_CHECK_REUSE=1` | with `SHREK_GS_STATS=1`: decode every texture reused from unchanged bytes anyway and count differences |
 | `SHREK_VU_STALLS=0` | no VU pipeline stalls (flags then seen 4 instruction pairs late; for comparisons) |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
+| `PS2X_USER_DIR=folder` | use that folder instead of `%APPDATA%\ShrekSuperSlam_Recomp` (tests) |
+
+## Controls
+
+| Keyboard | PS2 controller |
+|---|---|
+| Arrow keys or W A S D | D-pad |
+| X or Space, C or Esc, Z, V | Cross, Circle, Square, Triangle |
+| Q, E, Left Shift, Right Shift | L1, R1, L2, R2 |
+| Enter, Tab | Start, Select |
+
+A gamepad works as player 1's controller as soon as it is plugged in; a second one is player 2. **F11** or
+**Alt+Enter** switches full screen, **F2** opens the settings (controls, video), **F12** saves a screenshot, **Pause**
+pauses, and the backquote key held fast-forwards. Esc is Circle (back in the menus); closing the window ends the game.
+
+Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`: the memory cards as folders `mc0` and `mc1`
+(one file per card file), the bindings in `input.ini` (which gamepad plays which player: `[player1] gamepad = 1`),
+the video settings in `video.ini`.
 
 ## How it fits together
 
@@ -89,7 +107,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 - Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
   (`SHREK_GS_STATS=1`).
-- Controller input in the window and the memory card are untested.
+- Memory cards are folders of files, not raw `.mcd` card images (emulators cannot read them directly).
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 
 ## Contributing
