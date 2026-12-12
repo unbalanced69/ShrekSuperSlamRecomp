@@ -59,3 +59,15 @@ sceGsResetPath 0x2b3440 # VIF1_FBRST = 1, VIF1_ERR = 2, VU1 reset (ctc2 vi28 |= 
 sceGsResetGraph 0x35f1b8 # GS CSR = 0x200 (reset), GsPutIMR(0xff00), replaces the vsync INTC handler; first function of libgraph before sceGsGetGParam (0x35f348)
 sceGsSyncVCallback 0x3600a8 # RemoveIntcHandler of the old, AddIntcHandler of the new INTC 2 handler, returns the old; last libgraph function before NVL
 sceGsExecStoreImage 0x35fa18 # "sceGsExecStoreImage: Enough data does not reach VIF1"
+sceIpuInit 0x2cac18 # resets the IPU (IPU_CMD store); libipu after sceIpuSync; called by sceMpegInit and NVL's init (0x3614a8)
+sceMpegInit 0x2bcd68 # DI, sceIpuInit, EI; first call of both movie players (0x296aa8, 0x3614a8)
+sceMpegCreate 0x2bc1c0 # "The size of work area is too small", "internal alignment error. _bstag/_idct"
+sceMpegAddCallback 0x2bcfd8 # (mp, type, func, data): stores into mp->sys's 12-byte callback table at type*12; the players call it 3x after sceMpegCreate
+sceMpegGetPicture 0x2bce60 # calls _sceMpegGetPicture (0x2bc5c0: "image buffer needs to be aligned to 64byte boundary"); game prints "sceMpegGetPicture failed" after it
+sceMpegIsEnd 0x2bcf80 # lw v1, 0x40(a0) (mp->sys) and returns its end flag; the players test it after each picture
+sceMpegReset 0x2bcf00 # DI/EI around 0x2bc4f8; called at the end of sceMpegCreate and by both players before their end
+sceMpegDelete 0x2bce18 # empty function (jr ra) in this libmpeg; the boot player's last libmpeg call
+SyncDCache 0x42b058 # DI (0x433d68), _sceSDC over the range, EI (0x433db8): libkernel's SyncDCache, just before its iSyncDCache (0x42b0d8, mapped)
+InvalidDCache 0x42b198 # the same around _sceIDC (0x42b0f0), just before iInvalidDCache (0x42b218, mapped)
+DisableIntc 0x42b240 # DI, _DisableIntc syscall wrapper, EI (libkernel)
+EnableIntc 0x42b2a8 # DI, _EnableIntc syscall wrapper, EI (libkernel)

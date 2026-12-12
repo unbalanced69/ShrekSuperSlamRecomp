@@ -6,7 +6,8 @@ not an emulator. **No game data is in this repository**: you build it from your 
 
 ## Status
 
-Early bring-up. Headless only (no window, picture or sound yet). See "Known gaps".
+Early bring-up, headless only. The game boots through its intro movie and NGL's render loop (VIF1, VU1 and the GS
+packets run natively, nothing is drawn yet). Sound drivers start but nothing plays out. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -45,19 +46,26 @@ SHREK_STATS=1 ./shrek.sh --frames 600
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
 | `SHREK_STATS=1` | report threads, I/O sites and library calls at the end |
 | `SHREK_PROFILE_IO=1` | count I/O accesses per site (with `SHREK_STATS`) |
+| `SHREK_GS=0` | skip the VIF1/VU1/GS model (debugging only: NGL then times out on VIF1) |
+| `SHREK_GS_STATS=1` | report VIF1 interrupts, VU1 programs, GS packets and primitives at the end |
+| `SHREK_GS_DMA=N`, `SHREK_GS_TRACE=N`, `SHREK_GS_TRACE_AT=frame` | trace N DMA tags / GS writes from a frame |
+| `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 
 ## How it fits together
 
 - `ps2recomp/` — BozoEngine, pinned on the branch `feature/shrek-superslam-support`.
 - `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
   Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
-- `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions.
+- `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
+- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU1 interpreter and the GS translator, taken
+  from the Kung Fu Fighting port (MIT, see `THIRD_PARTY.md`).
+- `src/sound.cpp` — the disc's SDRDRV.IRX, translated to C++ at build time, on BozoEngine's native libsd.
 - Generated code is never edited or committed: fixes go into the symbol map, the port, or the engine.
 
 ## Known gaps
 
 - No window, rendering, audio output or controller input yet.
-- Movies (`DATA/MOVIES/*.M2V`) and libmpeg not wired yet.
+- Movies decode (FFmpeg) but are not shown.
 
 ## Contributing
 

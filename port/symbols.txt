@@ -165,6 +165,13 @@ floorf 0x2bbe08
 isnanf 0x2bbef0
 scalbnf 0x2bbf18
 copysignf 0x2bc0c0
+sceMpegCreate 0x2bc1c0
+sceMpegInit 0x2bcd68
+sceMpegDelete 0x2bce18
+sceMpegGetPicture 0x2bce60
+sceMpegReset 0x2bcf00
+sceMpegIsEnd 0x2bcf80
+sceMpegAddCallback 0x2bcfd8
 sceMcInit 0x2c6608
 sceMcEnd 0x2c6830
 sceMcChangeThreadPriority 0x2c6898
@@ -211,6 +218,7 @@ sceCdStRead 0x2c9b18
 sceCdStPause 0x2c9ca0
 sceCdStResume 0x2c9cf0
 sceIpuSync 0x2cab38
+sceIpuInit 0x2cac18
 sceGsResetGraph 0x35f1b8
 sceGsSyncV 0x35f840
 sceGsExecStoreImage 0x35fa18
@@ -381,9 +389,13 @@ kill 0x42af38
 stat 0x42af60
 unlink 0x42af88
 _sceSDC 0x42afb0
+SyncDCache 0x42b058
 iSyncDCache 0x42b0d8
 _sceIDC 0x42b0f0
+InvalidDCache 0x42b198
 iInvalidDCache 0x42b218
+DisableIntc 0x42b240
+EnableIntc 0x42b2a8
 iEnableIntc 0x42b3e0
 iDisableIntc 0x42b400
 iEnableDmac 0x42b420

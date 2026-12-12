@@ -10,6 +10,8 @@
 #include "bozo/host/free_host.h"
 #include "bozo/port.h"
 
+#include "gs.h"
+#include "sound.h"
 #include "shrek_functions.h"
 
 #include <algorithm>
@@ -119,6 +121,41 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "shrek-recomp: %s\n", error.c_str());
         return 1;
     }
+    // NVL (the movie player) feeds the IPU itself, 256 KB of an .M2V file a channel 4 transfer from its Nodata callback,
+    // paces itself and reads libmpeg's SDK results: the native decoder takes the IPU's input (libraries.md section 9).
+    host.libraries().mpegOptions.ipuInput = true;
+    host.libraries().mpegOptions.referenceLayout = false;
+    host.libraries().mpegOptions.paced = false;
+    host.libraries().mpegOptions.sdkNodata = true;
+    // The IOP's sound: SDRDRV translated, on the native libsd and mixer (src/sound.cpp).
+    shrek::Sound sound(host.libraries());
+    // The game's VIF1/GIF DMA: VIF1's stream (with its interrupt handshake) and VU1 run, the GS packets translated
+    // (src/gs.cpp, src/vu1.cpp); headless, the GS state is kept and nothing drawn. SHREK_GS=0: none of it.
+    if (env("SHREK_GS") != "0")
+        shrek::gs::install(host.libraries(), [&d](uint32_t a, uint32_t n) -> const uint8_t * { return d.runtime().memory.hostPointer(a, n); },
+                           false);
+    // SHREK_IPU_DUMP=file: every transfer the game starts to the IPU (NVL's movie data), its bytes appended, and each
+    // one's address and size on stderr (comparing the stream with the disc's .M2V).
+    if (const std::string dump = env("SHREK_IPU_DUMP"); !dump.empty())
+    {
+        auto previous = host.libraries().dmaStarted;
+        host.libraries().dmaStarted = [previous, dump, &d](uint32_t channel, const bozo::libs::IoState::Channel &c) {
+            if (channel == 4 && (c.chcr & 0xCu) == 0)
+            {
+                static uint64_t at = 0;
+                std::fprintf(stderr, "[shrek:ipu] stream %08llx: %u bytes from %08x\n", static_cast<unsigned long long>(at), c.qwc * 16u, c.madr);
+                if (const uint8_t *p = d.runtime().memory.hostPointer(c.madr, c.qwc * 16u))
+                    if (std::FILE *f = std::fopen(dump.c_str(), at ? "ab" : "wb"))
+                    {
+                        std::fwrite(p, 1, c.qwc * 16u, f);
+                        std::fclose(f);
+                    }
+                at += c.qwc * 16u;
+            }
+            if (previous)
+                previous(channel, c);
+        };
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const uint64_t frames = host.run();
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -147,6 +184,8 @@ int main(int argc, char **argv)
         for (const auto &[count, name] : byName)
             std::fprintf(stderr, "shrek-recomp: library %-28s x%llu\n", name, static_cast<unsigned long long>(count));
     }
+    if (const std::string gsReport = shrek::gs::statsReport(); !gsReport.empty())
+        std::fputs(gsReport.c_str(), stderr);
     std::fprintf(stderr, "shrek-recomp: %llu frames in %.2f s; end: %s\n", static_cast<unsigned long long>(frames), secs,
                  host.endReason().c_str());
     std::fprintf(stderr, "shrek-recomp: calls: library %llu, kernel %llu, override %llu, vu0 %llu; io %llu (unknown %llu)\n",

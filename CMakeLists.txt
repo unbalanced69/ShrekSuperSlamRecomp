@@ -90,9 +90,34 @@ target_link_libraries(shrek_generated PUBLIC bozo_runtime_headers)
 target_compile_options(shrek_generated PRIVATE -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
 
 # ---- The port and launcher ------------------------------------------------------------------------------------------
-add_executable(shrek-recomp src/main.cpp src/port.cpp src/crash.cpp)
-target_link_libraries(shrek-recomp PRIVATE shrek_generated bozo_host)
-target_compile_definitions(shrek-recomp PRIVATE SHREK_DEFAULT_DISC_DIR="${SHREK_DISC_DIR}" SHREK_SYMBOL_MAP="${SHREK_SYMBOLS}")
+# ---- The libsd remote server (SDRDRV.IRX), statically translated (BozoEngine docs/native-irx.md) ---------------------
+# Shrek's sound (sDriver, libsdr) calls libsd on the IOP through SDRDRV's RPC. Relocated at SHREK_SDRDRV_BASE in the
+# native IOP host's memory (the IOP heap starts above it: src/sound.cpp), translated to C++ with its image as
+# shrekSdrdrvImage(); its libsd imports reach BozoEngine's native libsd. Made from the disc like the code above.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(SHREK_SDRDRV_BASE 0x40000)
+set(irx "${gen}/irx")
+set(sdrdrv_sources "${irx}/sdrdrv_iop.cpp" "${irx}/sdrdrv_image.cpp")
+add_custom_command(
+  OUTPUT ${sdrdrv_sources}
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${irx}"
+  COMMAND Python3::Interpreter -I "${SHREK_ENGINE_DIR}/tools/native_irx/relocate.py" "${SHREK_DISC_DIR}/modules/SDRDRV.IRX"
+          ${SHREK_SDRDRV_BASE} "${irx}/sdrdrv"
+  COMMAND Python3::Interpreter -I "${SHREK_ENGINE_DIR}/tools/native_irx/recompile.py" "${irx}/sdrdrv.json" --out "${irx}"
+          --image shrekSdrdrvImage
+  DEPENDS "${SHREK_DISC_DIR}/modules/SDRDRV.IRX" "${SHREK_ENGINE_DIR}/tools/native_irx/relocate.py"
+          "${SHREK_ENGINE_DIR}/tools/native_irx/recompile.py"
+  COMMENT "Translating SDRDRV.IRX"
+  VERBATIM)
+add_library(shrek_iop OBJECT ${sdrdrv_sources}) # OBJECT: the module's static Registration must be linked
+target_link_libraries(shrek_iop PUBLIC bozo_libs)
+target_compile_options(shrek_iop PRIVATE -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
+
+add_executable(shrek-recomp src/main.cpp src/port.cpp src/crash.cpp src/gs.cpp src/vu1.cpp src/sound.cpp)
+target_link_libraries(shrek-recomp PRIVATE shrek_generated shrek_iop bozo_host)
+target_compile_definitions(shrek-recomp PRIVATE SHREK_SDRDRV_BASE=${SHREK_SDRDRV_BASE})
+target_compile_definitions(shrek-recomp PRIVATE SHREK_DEFAULT_DISC_DIR="${SHREK_DISC_DIR}" SHREK_SYMBOL_MAP="${SHREK_SYMBOLS}"
+  SHREK_VU1_COMPILED=0) # VU1 programs interpreted (src/vu1.cpp); no translated microcode yet
 if(WIN32)
   target_compile_definitions(shrek-recomp PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
   target_link_libraries(shrek-recomp PRIVATE dbghelp)
