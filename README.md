@@ -6,9 +6,9 @@ not an emulator. **No game data is in this repository**: you build it from your 
 
 ## Status
 
-Early bring-up. In a window the intro movies play and the front end's menus draw (VIF1, VU0/VU1 microcode and the GS
-packets translated natively); NGL's off-screen effects are not rendered yet, so menu backgrounds show garbage. Sound
-drivers start but nothing plays out yet. See "Known gaps".
+Early bring-up. In a window the intro movies play and the front end's menus draw in full (VIF1, VU0/VU1 microcode and
+the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound drivers start
+but nothing plays out yet. Gameplay is untested. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -57,6 +57,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_GS=0` | skip the VIF1/VU1/GS model (debugging only: NGL then times out on VIF1) |
 | `SHREK_GS_STATS=1` | report VIF1 interrupts, VU1 programs, GS packets and primitives at the end |
 | `SHREK_GS_DMA=N`, `SHREK_GS_TRACE=N`, `SHREK_GS_UPLOADS=N`, `SHREK_GS_TRACE_AT=frame` | trace N DMA tags / primitives / image uploads from a frame (in a window) |
+| `SHREK_GS_NO_AUX=1` | leave out draws into the picture from off-screen images (NGL's glow) |
 | `SHREK_GS_DUMP=folder` | write the first 200 textures decoded (from `SHREK_GS_TRACE_AT`) as PNGs |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 
@@ -75,8 +76,8 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 ## Known gaps
 
-- NGL's render targets (off-screen buffers it draws into, then samples: menu backgrounds, likely glow/blur) are drawn
-  into the main picture and read back as garbage.
+- Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
+  (`SHREK_GS_STATS=1`).
 - No audio output yet; controller input in the window is untested; the memory card is untested.
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 

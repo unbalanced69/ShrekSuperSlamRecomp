@@ -235,6 +235,8 @@ namespace shrek::gs
 
         // ---- GS registers ----
 
+        constexpr uint32_t kNoFbp = 0xFFFFFFFFu;
+
         struct Context
         {
             uint64_t tex0 = 0, tex1 = 0, clamp = 0, xyoffset = 0, scissor = 0, alpha = 0, test = 0, frame = 0, zbuf = 0, fba = 0;
@@ -255,7 +257,7 @@ namespace shrek::gs
         {
             uint64_t chains = 0, normal = 0, qwords = 0, packets = 0, imageQwords = 0, uploads = 0, copies = 0;
             uint64_t prims[8] = {}, primTextured = 0, primBlended = 0, vertices = 0, draws = 0, published = 0;
-            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, vifInterrupts = 0, vifStartedStalled = 0;
+            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, softwareDraws = 0, vifInterrupts = 0, vifStartedStalled = 0;
             std::map<uint32_t, uint64_t> vifCodes;
             std::map<uint32_t, uint64_t> registers, fbps, texPsm, uploadPsm, flags;
             std::map<std::string, uint64_t> notes;
@@ -308,8 +310,23 @@ namespace shrek::gs
             std::array<uint8_t, sizeof(render::Material)> batchBytes{};
             std::shared_ptr<const render::Texture> batchTexture;
             bool batchOpen = false;
-            std::map<uint32_t, uint64_t> frameFbpPixels; // FBP -> drawn area this frame (the displayed one: the largest)
-            uint32_t mainFbp = 0xFFFFFFFFu;
+            // The buffer this frame is drawn into (the first draw into a screen-sized buffer that is not its own Z
+            // buffer) and the last frame's: the picture the renderer draws, and its previous presentation.
+            uint32_t mainFbp = kNoFbp, lastMainFbp = kNoFbp;
+            // Off-screen buffers the GPU holds (FBP -> the renderer's auxiliary image, and the frame it was last drawn):
+            // those drawn from the frame or from another of them (NGL's glow: the frame shrunk through 256 x 224 ...
+            // 32 x 28 and added back). Other off-screen draws are made into the GS memory (src: softwareDraw), where the
+            // game reads them back as textures (NGL builds the menus' parchment from 8-bit pieces drawn as 32-bit).
+            struct Aux
+            {
+                uint8_t image = 0;
+                uint64_t used = 0;
+            };
+            std::map<uint32_t, Aux> aux;
+            // The GS's texture cache for draws into the GS memory: a texture as first read since the last TEXFLUSH.
+            // NGL's parchment unpack reads blocks its own earlier sprites have overwritten, and relies on the cache.
+            std::unordered_map<uint64_t, std::shared_ptr<const render::Texture>> textureCache;
+            uint64_t texflushes = 0;
             render::Screen screen;
             uint32_t clearColour = 0;
         };
@@ -545,6 +562,198 @@ namespace shrek::gs
             return true;
         }
 
+        // The auxiliary image holding off-screen buffer fbp (0: none), given one when `make` (the least recently used
+        // given up when all 14 are taken).
+        uint8_t auxImage(uint32_t fbp, bool make)
+        {
+            if (auto it = g->aux.find(fbp); it != g->aux.end())
+            {
+                it->second.used = g->frameSerial;
+                return it->second.image;
+            }
+            if (!make)
+                return 0;
+            uint16_t taken = 0;
+            for (const auto &[f, a] : g->aux)
+                taken = static_cast<uint16_t>(taken | (1u << a.image));
+            uint8_t image = 0;
+            for (uint8_t n = 1; n < render::Material::kAuxiliaryImages && !image; ++n)
+                if (n != render::Material::kPreviousFrame && !(taken & (1u << n)))
+                    image = n;
+            if (!image)
+            {
+                auto oldest = g->aux.begin();
+                for (auto it = g->aux.begin(); it != g->aux.end(); ++it)
+                    if (it->second.used < oldest->second.used)
+                        oldest = it;
+                image = oldest->second.image;
+                g->aux.erase(oldest);
+                note("auxiliary images all taken (oldest reused)");
+            }
+            g->aux[fbp] = State::Aux{image, g->frameSerial};
+            return image;
+        }
+
+        // GS memory written (an image transfer, a software draw): the GPU's copies of buffers there are stale.
+        void forgetAux(uint32_t firstBlock, uint32_t blocks)
+        {
+            const uint32_t first = firstBlock / 32u, last = (firstBlock + std::max(blocks, 1u) - 1u) / 32u;
+            for (auto it = g->aux.begin(); it != g->aux.end();)
+                it = it->first >= first && it->first <= last ? g->aux.erase(it) : std::next(it);
+        }
+
+        // An off-screen draw into the GS memory, as the GS makes it: sprites only (NGL's are), nearest texels, the GS
+        // blend, FBMSK. The texture's colours are its decoded RGBA (CLUT applied), so an 8-bit texture drawn as 32-bit
+        // writes its palette's colours, as on the GS.
+        void softwareDraw(const VertexIn *v, uint32_t count, uint32_t type, const Context &c, bool tme, bool fst, bool abe)
+        {
+            if (type != 6 || count != 2)
+            {
+                note("off-screen non-sprite into GS memory (skipped)");
+                return;
+            }
+            const uint32_t fbp = static_cast<uint32_t>(bitsOf(c.frame, 0, 9)), fbw = static_cast<uint32_t>(bitsOf(c.frame, 16, 6));
+            const uint32_t fpsm = static_cast<uint32_t>(bitsOf(c.frame, 24, 6));
+            const uint32_t fbmsk = static_cast<uint32_t>(bitsOf(c.frame, 32, 32));
+            if (fpsm != CT32 && fpsm != CT24 && fpsm != CT16 && fpsm != CT16S)
+            {
+                note("off-screen draw format (skipped)");
+                return;
+            }
+            const int32_t ox = static_cast<int32_t>(bitsOf(c.xyoffset, 0, 16)), oy = static_cast<int32_t>(bitsOf(c.xyoffset, 32, 16));
+            int32_t X0 = v[0].x - ox, Y0 = v[0].y - oy, X1 = v[1].x - ox, Y1 = v[1].y - oy; // 12.4, window
+            const bool flipX = X1 < X0, flipY = Y1 < Y0;
+            const int32_t xa = std::min(X0, X1), xb = std::max(X0, X1), ya = std::min(Y0, Y1), yb = std::max(Y0, Y1);
+            int32_t px0 = (xa + 15) >> 4, px1 = (xb + 15) >> 4, py0 = (ya + 15) >> 4, py1 = (yb + 15) >> 4; // [p0, p1)
+            px0 = std::max<int32_t>(px0, static_cast<int32_t>(bitsOf(c.scissor, 0, 11)));
+            px1 = std::min<int32_t>(px1, static_cast<int32_t>(bitsOf(c.scissor, 16, 11)) + 1);
+            py0 = std::max<int32_t>(py0, static_cast<int32_t>(bitsOf(c.scissor, 32, 11)));
+            py1 = std::min<int32_t>(py1, static_cast<int32_t>(bitsOf(c.scissor, 48, 11)) + 1);
+            if (px0 >= px1 || py0 >= py1)
+                return;
+            std::shared_ptr<const render::Texture> tex;
+            float u0 = 0, u1 = 0, v0 = 0, v1 = 0; // texels at the sprite's left/right, top/bottom edges
+            if (tme)
+            {
+                const uint64_t cacheKey = ((c.tex0 & 0x3FFFFFFFFull) ^ (bitsOf(c.tex0, 56, 5) << 36) ^
+                                           (static_cast<uint64_t>(g->clutVersion) << 42)) * 0x9E3779B97F4A7C15ull ^ g->texa;
+                if (auto it = g->textureCache.find(cacheKey); it != g->textureCache.end())
+                    tex = it->second;
+                else
+                {
+                    uint64_t key = 0;
+                    tex = texture(c.tex0, key);
+                    g->textureCache[cacheKey] = tex;
+                }
+                const float tw = static_cast<float>(tex->width), th = static_cast<float>(tex->height);
+                auto edge = [&](const VertexIn &in, float &u, float &vv) {
+                    if (fst)
+                    {
+                        u = static_cast<float>(in.u) / 16.0f;
+                        vv = static_cast<float>(in.v) / 16.0f;
+                    }
+                    else
+                    {
+                        const float q = in.q != 0.0f ? in.q : 1.0f;
+                        u = in.s / q * tw;
+                        vv = in.t / q * th;
+                    }
+                };
+                edge(v[flipX ? 1 : 0], u0, v0);
+                float tmp;
+                edge(v[flipX ? 0 : 1], u1, tmp);
+                edge(v[flipY ? 1 : 0], tmp, v0);
+                edge(v[flipY ? 0 : 1], tmp, v1);
+            }
+            const uint32_t colour = v[1].rgba;
+            const uint32_t tfx = static_cast<uint32_t>(bitsOf(c.tex0, 35, 2));
+            const bool tcc = bitsOf(c.tex0, 34, 1) != 0;
+            const uint32_t wms = static_cast<uint32_t>(bitsOf(c.clamp, 0, 2)), wmt = static_cast<uint32_t>(bitsOf(c.clamp, 2, 2));
+            const uint32_t ba = static_cast<uint32_t>(bitsOf(c.alpha, 0, 2)), bb = static_cast<uint32_t>(bitsOf(c.alpha, 2, 2));
+            const uint32_t bc = static_cast<uint32_t>(bitsOf(c.alpha, 4, 2)), bd = static_cast<uint32_t>(bitsOf(c.alpha, 6, 2));
+            const int32_t fix = static_cast<int32_t>(bitsOf(c.alpha, 32, 8));
+            const bool ate = bitsOf(c.test, 0, 1) != 0;
+            const uint32_t atst = static_cast<uint32_t>(bitsOf(c.test, 1, 3)), aref = static_cast<uint32_t>(bitsOf(c.test, 4, 8));
+            const float spanX = static_cast<float>(xb - xa) / 16.0f, spanY = static_cast<float>(yb - ya) / 16.0f;
+            auto channel = [](uint32_t p, int k) { return static_cast<int32_t>((p >> (8 * k)) & 0xFFu); };
+            for (int32_t y = py0; y < py1; ++y)
+                for (int32_t x = px0; x < px1; ++x)
+                {
+                    uint32_t src = colour;
+                    if (tex)
+                    {
+                        const float fx = (static_cast<float>(x) - static_cast<float>(xa) / 16.0f) / std::max(spanX, 1e-6f);
+                        const float fy = (static_cast<float>(y) - static_cast<float>(ya) / 16.0f) / std::max(spanY, 1e-6f);
+                        int32_t tu = static_cast<int32_t>(std::floor(u0 + (u1 - u0) * fx));
+                        int32_t tv = static_cast<int32_t>(std::floor(v0 + (v1 - v0) * fy));
+                        const int32_t w = static_cast<int32_t>(tex->width), h = static_cast<int32_t>(tex->height);
+                        tu = wms == 1 || wms == 2 ? std::clamp(tu, 0, w - 1) : ((tu % w) + w) % w;
+                        tv = wmt == 1 || wmt == 2 ? std::clamp(tv, 0, h - 1) : ((tv % h) + h) % h;
+                        const uint32_t t = tex->rgba[static_cast<size_t>(tv) * tex->width + static_cast<size_t>(tu)];
+                        uint32_t out = 0;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const int32_t tc = channel(t, k), vc = channel(colour, k);
+                            const int32_t r = tfx == 1 ? tc : std::min(255, (tc * vc) >> 7) + (tfx >= 2 ? channel(colour, 3) : 0);
+                            out |= static_cast<uint32_t>(std::min(255, r)) << (8 * k);
+                        }
+                        const int32_t ta = channel(t, 3), va = channel(colour, 3);
+                        const int32_t a = !tcc ? va : tfx == 0 ? std::min(255, (ta * va) >> 7) : tfx == 2 ? std::min(255, ta + va) : ta;
+                        src = out | (static_cast<uint32_t>(a) << 24);
+                    }
+                    const uint32_t as = src >> 24;
+                    if (ate)
+                    {
+                        bool pass = true;
+                        switch (atst)
+                        {
+                        case 0: pass = false; break;
+                        case 2: pass = as < aref; break;
+                        case 3: pass = as <= aref; break;
+                        case 4: pass = as == aref; break;
+                        case 5: pass = as >= aref; break;
+                        case 6: pass = as > aref; break;
+                        case 7: pass = as != aref; break;
+                        default: break;
+                        }
+                        if (!pass)
+                            continue;
+                    }
+                    const uint32_t old = g->local.read(fpsm, fbp * 32u, fbw, static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+                    uint32_t dst = old;
+                    if (fpsm == CT16 || fpsm == CT16S)
+                        dst = expand16(old, true, 0x0000008000000080ull); // A 1 -> 0x80
+                    uint32_t result = src;
+                    if (abe)
+                    {
+                        result = src & 0xFF000000u;
+                        const int32_t ad = channel(dst, 3);
+                        const int32_t cf = bc == 0 ? static_cast<int32_t>(as) : bc == 1 ? ad : fix;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const int32_t cs = channel(src, k), cd = channel(dst, k);
+                            const int32_t A = ba == 0 ? cs : ba == 1 ? cd : 0, B = bb == 0 ? cs : bb == 1 ? cd : 0;
+                            const int32_t D = bd == 0 ? cs : bd == 1 ? cd : 0;
+                            const int32_t r = std::clamp(((A - B) * cf >> 7) + D, 0, 255);
+                            result |= static_cast<uint32_t>(r) << (8 * k);
+                        }
+                    }
+                    if (fpsm == CT16 || fpsm == CT16S)
+                    {
+                        result = ((result >> 3) & 0x1Fu) | (((result >> 11) & 0x1Fu) << 5) | (((result >> 19) & 0x1Fu) << 10) |
+                                 ((result >> 31) << 15);
+                        const uint32_t m16 = ((fbmsk >> 3) & 0x1Fu) | (((fbmsk >> 11) & 0x1Fu) << 5) | (((fbmsk >> 19) & 0x1Fu) << 10) |
+                                             ((fbmsk >> 31) << 15);
+                        result = (old & m16) | (result & ~m16);
+                    }
+                    else
+                        result = (old & fbmsk) | (result & ~fbmsk);
+                    g->local.write(fpsm, fbp * 32u, fbw, static_cast<uint32_t>(x), static_cast<uint32_t>(y), result);
+                }
+            if (g->stats)
+                ++g->counts.softwareDraws;
+        }
+
         // One primitive's vertices (a triangle's three, a sprite's two, a line's two), drawn.
         void emit(const VertexIn *v, uint32_t count, uint32_t type)
         {
@@ -562,11 +771,12 @@ namespace shrek::gs
             }
             const uint32_t fbp = static_cast<uint32_t>(bitsOf(c.frame, 0, 9));
             ++g->drawnFbps[fbp];
-            // Only the frame the screen shows: draws into other buffers (render targets) are not supported yet.
-            if (g->mainFbp != 0xFFFFFFFFu && fbp != g->mainFbp)
+            if (g->mainFbp == kNoFbp)
             {
-                note("draw into another buffer (skipped)");
-                return;
+                const uint32_t scissorW = static_cast<uint32_t>(bitsOf(c.scissor, 16, 11) - bitsOf(c.scissor, 0, 11)) + 1u;
+                const uint32_t scissorH = static_cast<uint32_t>(bitsOf(c.scissor, 48, 11) - bitsOf(c.scissor, 32, 11)) + 1u;
+                if (fbp != static_cast<uint32_t>(bitsOf(c.zbuf, 0, 9)) && scissorW >= 256 && scissorH >= 200 && bitsOf(c.frame, 16, 6) >= 4)
+                    g->mainFbp = fbp;
             }
             if (!g->draw)
                 return;
@@ -576,6 +786,36 @@ namespace shrek::gs
                 return;
             }
             beginFrameIfNeeded(c);
+            const bool toMain = g->mainFbp == kNoFbp || fbp == g->mainFbp;
+            // A texture at a buffer the GPU holds: the frame so far (0), the last frame (kPreviousFrame), an auxiliary
+            // image. -1: one in the GS memory.
+            const uint32_t sourceTbp = static_cast<uint32_t>(bitsOf(c.tex0, 0, 14));
+            int gpuSource = -1;
+            if (tme && (sourceTbp & 31u) == 0)
+            {
+                const uint32_t src = sourceTbp / 32u;
+                if (src == g->mainFbp)
+                    gpuSource = 0;
+                else if (src == g->lastMainFbp && src != fbp)
+                    gpuSource = render::Material::kPreviousFrame;
+                else if (const uint8_t image = auxImage(src, false))
+                    gpuSource = image;
+            }
+            // SHREK_GS_NO_AUX=1: draws into the frame from auxiliary images left out (to see a pass's effect).
+            static const bool noAux = [] { const char *e = std::getenv("SHREK_GS_NO_AUX"); return e && *e == '1'; }();
+            if (noAux && toMain && gpuSource > 0 && gpuSource != render::Material::kPreviousFrame)
+                return;
+            uint8_t target = 0;
+            if (!toMain)
+            {
+                if (gpuSource < 0 && !auxImage(fbp, false))
+                {
+                    flushBatch();
+                    softwareDraw(v, count, type, c, tme, fst, abe);
+                    return;
+                }
+                target = auxImage(fbp, true);
+            }
             if (type == 5)
                 for (uint32_t k = 0; k < count; ++k)
                     if ((v[k].z > 0xF00000u && bitsOf(c.zbuf, 24, 4) == 2) || v[k].x < 1600 * 16 || v[k].x > 2500 * 16)
@@ -644,22 +884,16 @@ namespace shrek::gs
             std::shared_ptr<const render::Texture> tex;
             float tw = 1.0f, th = 1.0f;
             float stScaleU = 1.0f, stScaleV = 1.0f; // STQ's 0..1 over the texture, to the previous frame's 0..1
-            // A texture starting at the other frame buffer the game draws into (double buffering: FBP 0 and 0x46) is
-            // the previous frame: each frame begins by painting it full screen, under a scene that does not cover the
-            // whole screen (the sky is a band). The renderer's previous presentation stands in for the GS's memory.
-            const uint32_t tbp = static_cast<uint32_t>(bitsOf(c.tex0, 0, 14));
-            bool previousFrame = false;
-            // Drawn into this frame or the one before: NGL clears every buffer once at start-up, and its movie texture
-            // (TBP 0x2a00) lies where an off-screen buffer (FBP 0x150) was cleared then, uploaded since.
-            if (tme && (tbp & 31u) == 0 && tbp / 32u != fbp)
-                for (const auto *drawn : {&g->drawnFbps, &g->lastFbps})
-                    if (const auto it = drawn->find(tbp / 32u); it != drawn->end() && it->second >= 64)
-                        previousFrame = true;
+            // A texture at a buffer the GPU holds: sampled from the renderer's image, its u, v over the frame's size.
+            const bool previousFrame = gpuSource >= 0;
+            m.target = target;
             if (previousFrame)
             {
                 m.textured = true;
                 m.fromFrame = 1;
-                m.source = render::Material::kPreviousFrame;
+                m.source = static_cast<uint8_t>(gpuSource);
+                m.frameAverage = gpuSource == 0; // the frame shrunk: its pixels averaged
+                m.frameSourceAlpha = gpuSource == 0; // the frame's alpha as NGL set it (its glow is Cs x As)
                 m.textureAlpha = bitsOf(c.tex0, 34, 1) != 0;
                 static const render::Material::TextureFunction tfx[4] = {
                     render::Material::TextureFunction::Modulate, render::Material::TextureFunction::Decal,
@@ -667,8 +901,8 @@ namespace shrek::gs
                 m.textureFunction = tfx[bitsOf(c.tex0, 35, 2)];
                 m.nearest = bitsOf(c.tex1, 5, 1) == 0;
                 m.clampU = m.clampV = true;
-                tw = 640.0f;
-                th = 448.0f;
+                tw = g->screen.width;
+                th = g->screen.height;
                 stScaleU = static_cast<float>(1u << std::min<uint32_t>(static_cast<uint32_t>(bitsOf(c.tex0, 26, 4)), 10u)) / tw;
                 stScaleV = static_cast<float>(1u << std::min<uint32_t>(static_cast<uint32_t>(bitsOf(c.tex0, 30, 4)), 10u)) / th;
                 if (g->stats)
@@ -880,6 +1114,13 @@ namespace shrek::gs
             }
             if (dir == 0)
             {
+                // The pages written are the GS memory's again (a buffer the GPU held there is stale).
+                const uint32_t dbp = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 32, 14));
+                const uint32_t dpsm = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 56, 6));
+                const uint32_t bits = dpsm == T4 || dpsm == T4HL || dpsm == T4HH ? 4u : dpsm == T8 || dpsm == T8H ? 8u
+                                      : (dpsm & 0x2u) ? 16u : 32u;
+                const uint64_t bytes = bitsOf(g->trxreg, 0, 12) * bitsOf(g->trxreg, 32, 12) * bits / 8u;
+                forgetAux(dbp, static_cast<uint32_t>((bytes + 255u) / 256u));
                 g->transferring = true;
                 g->tx = 0;
                 g->ty = 0;
@@ -1068,6 +1309,10 @@ namespace shrek::gs
             case 0x34: case 0x35: g->ctx[reg - 0x34].miptbp1 = v; break;
             case 0x36: case 0x37: g->ctx[reg - 0x36].miptbp2 = v; break;
             case 0x3B: g->texa = v; break;
+            case 0x3F: // TEXFLUSH
+                g->textureCache.clear();
+                ++g->texflushes;
+                break;
             case 0x3D: g->fogcol = v; break;
             case 0x40: case 0x41: g->ctx[reg - 0x40].scissor = v; break;
             case 0x42: case 0x43: g->ctx[reg - 0x42].alpha = v; break;
@@ -1523,6 +1768,10 @@ namespace shrek::gs
         flushBatch();
         g->lastFbps = std::move(g->drawnFbps);
         g->drawnFbps.clear();
+        g->textureCache.clear();
+        if (g->mainFbp != kNoFbp)
+            g->lastMainFbp = g->mainFbp;
+        g->mainFbp = kNoFbp;
         if (g->frameBegun)
         {
             render::Renderer &r = render::Renderer::instance();
@@ -1577,7 +1826,9 @@ namespace shrek::gs
         out += "[shrek:gs] VIF1 interrupts " + std::to_string(s.vifInterrupts) + ", transfers started while stalled " +
                std::to_string(s.vifStartedStalled) + "\n";
         out += "[shrek:gs] XGKICKs " + std::to_string(s.kicks) + ", GIF chain releases " + std::to_string(s.gifReleases) +
-               ", previous-frame draws " + std::to_string(s.previousFrameDraws) + "\n" + shrek::vu1::statsReport();
+               ", draws from GPU images " + std::to_string(s.previousFrameDraws) + ", off-screen sprites into GS memory " +
+               std::to_string(s.softwareDraws) + ", auxiliary images " + std::to_string(g->aux.size()) +
+               ", TEXFLUSH " + std::to_string(g->texflushes) + "\n" + shrek::vu1::statsReport();
         map("registers", s.registers);
         map("frame buffers (FBP)", s.fbps);
         map("texture formats", s.texPsm);
