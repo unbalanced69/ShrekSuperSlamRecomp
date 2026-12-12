@@ -257,7 +257,7 @@ namespace shrek::gs
         {
             uint64_t chains = 0, normal = 0, qwords = 0, packets = 0, imageQwords = 0, uploads = 0, copies = 0;
             uint64_t prims[8] = {}, primTextured = 0, primBlended = 0, vertices = 0, draws = 0, published = 0;
-            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, softwareDraws = 0, vifInterrupts = 0, vifStartedStalled = 0;
+            uint64_t vifTransfers = 0, kicks = 0, gifReleases = 0, previousFrameDraws = 0, softwareDraws = 0, textureReuses = 0, reuseChecks = 0, reuseDifferences = 0, vifInterrupts = 0, vifStartedStalled = 0;
             std::map<uint32_t, uint64_t> vifCodes;
             std::map<uint32_t, uint64_t> registers, fbps, texPsm, uploadPsm, flags;
             std::map<std::string, uint64_t> notes;
@@ -292,6 +292,8 @@ namespace shrek::gs
             // The image transfer under way (TRXDIR 0): where the next pixel goes.
             bool transferring = false;
             uint32_t tx = 0, ty = 0;
+            // The host-to-local transfer under way: BITBLTBUF's destination, TRXPOS's, TRXREG's (read at its start).
+            struct Transfer { uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, w = 0, h = 0; } trx;
             std::vector<uint8_t> pendingBytes; // a 24-bit transfer's bytes across qwords
 
             // The CLUT as loaded (TEX0.CLD), 256 entries, RGBA (R low, alpha in GS units).
@@ -299,6 +301,12 @@ namespace shrek::gs
             uint32_t clutVersion = 0;
 
             std::unordered_map<uint64_t, CachedTexture> textures;
+            // Decodes by their content: (the texture's key, its pages' bytes hashed). NGL uploads its textures again
+            // and again into the same GS memory: a texture whose pages were written keeps its decode (and the GPU its
+            // copy, under the content's key) while their bytes are the same, and one slot taking turns between
+            // textures keeps each.
+            struct ByContent { std::shared_ptr<render::Texture> texture; uint64_t lastUsed = 0; };
+            std::unordered_map<uint64_t, ByContent> byContent;
             uint64_t frameSerial = 0;
             std::map<uint32_t, uint64_t> drawnFbps; // primitives drawn into each frame buffer (FBP) this frame
             std::map<uint32_t, uint64_t> lastFbps;  // and in the frame before
@@ -424,6 +432,22 @@ namespace shrek::gs
             key = (tex0 & 0x3FFFFFFFFull) ^ (static_cast<uint64_t>(tcc) << 40) ^ (g->texa << 44) ^
                   (indexed ? (static_cast<uint64_t>(g->clutVersion) << 48) ^ (static_cast<uint64_t>(csa) << 41) : 0ull);
             key = key * 0x9E3779B97F4A7C15ull + 1;
+            // The bytes of the texture's pages, hashed (the decode's content key with the texture's own).
+            auto contentKey = [&](const std::vector<std::pair<uint32_t, uint32_t>> &pages) {
+                uint64_t h = key;
+                for (const auto &[page, gen] : pages)
+                {
+                    const uint8_t *b = &g->local.bytes[static_cast<size_t>(page) * kPageBytes];
+                    for (uint32_t k = 0; k < kPageBytes; k += 8)
+                    {
+                        uint64_t w;
+                        std::memcpy(&w, b + k, 8);
+                        h = (h ^ w) * 0x100000001B3ull + (h >> 29);
+                    }
+                }
+                return h | 1u; // never 0 (the renderer's "no key")
+            };
+            std::shared_ptr<render::Texture> reused; // SHREK_GS_CHECK_REUSE: the decode that would have been used
             auto it = g->textures.find(key);
             if (it != g->textures.end())
             {
@@ -436,7 +460,26 @@ namespace shrek::gs
                     }
                 it->second.lastUsed = g->frameSerial;
                 if (fresh)
+                {
+                    key = it->second.texture->key;
                     return it->second.texture;
+                }
+                // Written since: a decode of the same bytes (this one, or an earlier) used again. SHREK_GS_CHECK_REUSE=1:
+                // decoded anyway and compared (the stats count differences).
+                static const bool checkReuse = [] { const char *e = std::getenv("SHREK_GS_CHECK_REUSE"); return e && *e == '1'; }();
+                if (auto c = g->byContent.find(contentKey(it->second.pages)); c != g->byContent.end() && checkReuse)
+                    reused = c->second.texture;
+                else if (c != g->byContent.end())
+                {
+                    for (auto &[page, gen] : it->second.pages)
+                        gen = g->local.generation[page];
+                    it->second.texture = c->second.texture;
+                    c->second.lastUsed = g->frameSerial;
+                    key = c->first;
+                    if (g->stats)
+                        ++g->counts.textureReuses;
+                    return c->second.texture;
+                }
             }
 
             auto t = std::make_shared<render::Texture>();
@@ -481,8 +524,17 @@ namespace shrek::gs
                 cached.pages.emplace_back(p % kPages, g->local.generation[p % kPages]);
             static uint64_t versions = 0;
             t->version = ++versions;
+            t->key = contentKey(cached.pages);
             cached.texture = t;
             cached.lastUsed = g->frameSerial;
+            if (reused && g->stats)
+            {
+                ++g->counts.reuseChecks;
+                if (reused->rgba != t->rgba || reused->key != t->key)
+                    ++g->counts.reuseDifferences;
+            }
+            g->byContent[t->key] = State::ByContent{t, g->frameSerial};
+            key = t->key;
             if (g->stats)
                 ++g->counts.texPsm[psm];
             // SHREK_GS_DUMP=folder: each texture decoded, as a PNG (alpha doubled to bytes), the first 200 (from frame
@@ -1126,6 +1178,9 @@ namespace shrek::gs
                                       : (dpsm & 0x2u) ? 16u : 32u;
                 const uint64_t bytes = bitsOf(g->trxreg, 0, 12) * bitsOf(g->trxreg, 32, 12) * bits / 8u;
                 forgetAux(dbp, static_cast<uint32_t>((bytes + 255u) / 256u));
+                g->trx = State::Transfer{dbp, static_cast<uint32_t>(bitsOf(g->bitbltbuf, 48, 6)), dpsm,
+                                         static_cast<uint32_t>(bitsOf(g->trxpos, 32, 11)), static_cast<uint32_t>(bitsOf(g->trxpos, 48, 11)),
+                                         static_cast<uint32_t>(bitsOf(g->trxreg, 0, 12)), static_cast<uint32_t>(bitsOf(g->trxreg, 32, 12))};
                 g->transferring = true;
                 g->tx = 0;
                 g->ty = 0;
@@ -1163,19 +1218,27 @@ namespace shrek::gs
             }
         }
 
-        void transferPixel(uint32_t v)
+        // n pixels of the transfer's row written: the position moves on (the transfer ends after its last row).
+        void transferAdvance(uint32_t n)
         {
-            const uint32_t dbp = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 32, 14)), dbw = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 48, 6));
-            const uint32_t dpsm = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 56, 6));
-            const uint32_t dsax = static_cast<uint32_t>(bitsOf(g->trxpos, 32, 11)), dsay = static_cast<uint32_t>(bitsOf(g->trxpos, 48, 11));
-            const uint32_t w = static_cast<uint32_t>(bitsOf(g->trxreg, 0, 12)), h = static_cast<uint32_t>(bitsOf(g->trxreg, 32, 12));
-            if (!g->transferring || w == 0 || g->ty >= h)
-                return;
-            g->local.write(dpsm, dbp, dbw, (dsax + g->tx) & 2047u, (dsay + g->ty) & 2047u, v);
-            if (++g->tx >= w)
+            if ((g->tx += n) >= g->trx.w)
             {
                 g->tx = 0;
-                if (++g->ty >= h)
+                if (++g->ty >= g->trx.h)
+                    g->transferring = false;
+            }
+        }
+
+        void transferPixel(uint32_t v)
+        {
+            const State::Transfer &t = g->trx;
+            if (!g->transferring || t.w == 0 || g->ty >= t.h)
+                return;
+            g->local.write(t.dpsm, t.dbp, t.dbw, (t.dsax + g->tx) & 2047u, (t.dsay + g->ty) & 2047u, v);
+            if (++g->tx >= t.w)
+            {
+                g->tx = 0;
+                if (++g->ty >= g->trx.h)
                     g->transferring = false;
             }
         }
@@ -1190,6 +1253,19 @@ namespace shrek::gs
             switch (bitsPerPixel(psm))
             {
             case 32:
+            {
+                // CT32, 4 pixels of a row from a 4-pixel boundary: one block's column row, its offsets from the table.
+                const State::Transfer &t = g->trx;
+                const uint32_t x = (t.dsax + g->tx) & 2047u, y = (t.dsay + g->ty) & 2047u;
+                if (psm == CT32 && (x & 3u) == 0 && g->tx + 4u <= t.w && g->ty < t.h)
+                {
+                    const uint32_t base = LocalMemory::word32(t.dbp, t.dbw, x, y) - kColumn32[y & 7u][x & 7u] * 4u;
+                    for (uint32_t i = 0; i < 4; ++i)
+                        std::memcpy(&g->local.bytes[(base + kColumn32[y & 7u][(x + i) & 7u] * 4u) & (kMemoryBytes - 1)], q + i * 4, 4);
+                    g->local.touch((base + kColumn32[y & 7u][x & 7u] * 4u) & (kMemoryBytes - 1));
+                    transferAdvance(4);
+                    break;
+                }
                 for (int i = 0; i < 4; ++i)
                 {
                     uint32_t w;
@@ -1197,6 +1273,7 @@ namespace shrek::gs
                     transferPixel(w);
                 }
                 break;
+            }
             case 24:
                 g->pendingBytes.insert(g->pendingBytes.end(), q, q + 16);
                 while (g->pendingBytes.size() >= 3)
@@ -1213,10 +1290,8 @@ namespace shrek::gs
             {
                 // PSMT8, 16 pixels of one row starting on a 16-pixel boundary: one block, its column offsets from the
                 // table (the streamed 128 x 128 textures go this way). Otherwise pixel by pixel.
-                const uint32_t dbp = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 32, 14)), dbw = static_cast<uint32_t>(bitsOf(g->bitbltbuf, 48, 6));
-                const uint32_t dsax = static_cast<uint32_t>(bitsOf(g->trxpos, 32, 11)), dsay = static_cast<uint32_t>(bitsOf(g->trxpos, 48, 11));
-                const uint32_t w = static_cast<uint32_t>(bitsOf(g->trxreg, 0, 12)), h = static_cast<uint32_t>(bitsOf(g->trxreg, 32, 12));
-                const uint32_t x = (dsax + g->tx) & 2047u, y = (dsay + g->ty) & 2047u;
+                const uint32_t dbp = g->trx.dbp, dbw = g->trx.dbw, w = g->trx.w, h = g->trx.h;
+                const uint32_t x = (g->trx.dsax + g->tx) & 2047u, y = (g->trx.dsay + g->ty) & 2047u;
                 if (psm == T8 && (x & 15u) == 0 && x + 16u <= 2048u && g->tx + 16u <= w && g->ty < h)
                 {
                     const uint32_t base = LocalMemory::byte8(dbp, dbw, x, y) - kColumn8[y & 15u][0];
@@ -1236,12 +1311,32 @@ namespace shrek::gs
                 break;
             }
             case 4:
+            {
+                // PSMT4, 32 pixels of a row from a 32-pixel boundary: one block's row, its nibbles from the table.
+                const State::Transfer &t = g->trx;
+                const uint32_t x = (t.dsax + g->tx) & 2047u, y = (t.dsay + g->ty) & 2047u;
+                if (psm == T4 && (x & 31u) == 0 && g->tx + 32u <= t.w && g->ty < t.h)
+                {
+                    const uint32_t column = (y & 8u) ? 256u : 0u;
+                    const uint32_t base = LocalMemory::nibble4(t.dbp, t.dbw, x, y) - kColumn4Half[y & 7u][0] - column;
+                    for (uint32_t i = 0; i < 32; ++i)
+                    {
+                        const uint32_t n = (base + kColumn4Half[y & 7u][i] + column) & (kMemoryBytes * 2 - 1);
+                        const uint32_t v = (q[i >> 1] >> ((i & 1u) * 4u)) & 0xFu;
+                        uint8_t &b = g->local.bytes[n >> 1];
+                        b = (n & 1u) ? static_cast<uint8_t>((b & 0x0Fu) | (v << 4)) : static_cast<uint8_t>((b & 0xF0u) | v);
+                    }
+                    g->local.touch(((base + kColumn4Half[y & 7u][0] + column) & (kMemoryBytes * 2 - 1)) >> 1);
+                    transferAdvance(32);
+                    break;
+                }
                 for (int i = 0; i < 16; ++i)
                 {
                     transferPixel(q[i] & 0xFu);
                     transferPixel(q[i] >> 4);
                 }
                 break;
+            }
             }
         }
 
@@ -1790,8 +1885,12 @@ namespace shrek::gs
         }
         // Old textures out (a minute unused).
         if ((g->frameSerial & 255u) == 0)
+        {
             for (auto it = g->textures.begin(); it != g->textures.end();)
                 it = g->frameSerial - it->second.lastUsed > 3600 ? g->textures.erase(it) : std::next(it);
+            for (auto it = g->byContent.begin(); it != g->byContent.end();) // decodes by content: 10 s unused
+                it = g->frameSerial - it->second.lastUsed > 600 ? g->byContent.erase(it) : std::next(it);
+        }
     }
 
     std::string statsReport()
@@ -1836,6 +1935,9 @@ namespace shrek::gs
                ", TEXFLUSH " + std::to_string(g->texflushes) + "\n" + shrek::vu1::statsReport();
         map("registers", s.registers);
         map("frame buffers (FBP)", s.fbps);
+        out += "[shrek:gs] textures decoded again from rewritten pages: none (same bytes, decode reused) " +
+               std::to_string(s.textureReuses) + (s.reuseChecks ? ", checked " + std::to_string(s.reuseChecks) + " (differing " +
+               std::to_string(s.reuseDifferences) + ")" : std::string()) + "\n";
         map("texture formats", s.texPsm);
         map("upload formats", s.uploadPsm);
         for (const auto &[what, n] : s.notes)

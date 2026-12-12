@@ -9,7 +9,7 @@ not an emulator. **No game data is in this repository**: you build it from your 
 Early bring-up. In a window the intro movies play and the front end's menus draw in full (VIF1, VU0/VU1 microcode and
 the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound plays: the
 disc's SDRDRV runs translated on BozoEngine's libsd and mixer. Matches play (checked with a scripted Melee match):
-the 3D arenas and characters draw at about 60 fps, dipping in the busiest moments. See "Known gaps".
+the 3D arenas and characters draw at full speed on a fast PC. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -66,6 +66,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_VU_COMPILED=0` | interpret the VU1 microcode instead of running the translated code (comparisons) |
 | `SHREK_VU_HASH=1` | with `SHREK_GS_STATS=1`: a hash of VU1's registers after every program (translated vs interpreted) |
 | `SHREK_VU_MPGLOG=file` | log every distinct VU1 microcode upload (finding new pieces for `port/vu1_programs.txt`) |
+| `SHREK_GS_CHECK_REUSE=1` | with `SHREK_GS_STATS=1`: decode every texture reused from unchanged bytes anyway and count differences |
 | `SHREK_VU_STALLS=0` | no VU pipeline stalls (flags then seen 4 instruction pairs late; for comparisons) |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 
@@ -88,8 +89,6 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 - Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
   (`SHREK_GS_STATS=1`).
-- Busy moments in matches dip to about 50 fps on a fast PC (the game slows with them); translating the GS packets
-  is now the larger cost (`SHREK_GS_STATS=1` reports it).
 - Controller input in the window and the memory card are untested.
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 
