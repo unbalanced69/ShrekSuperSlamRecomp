@@ -1,0 +1,61 @@
+# Reviewed symbol names for SLUS_211.97 (bozo_symbolmap.py --reviewed): "name 0xADDR # evidence".
+InitSys 0x434020 # called once from crt0 (0x28f398); calls the SDK kernel patchers (InitAlarm-style 0x433f10, 0x434500, 0x434148, 0x436320: syscall 90/91/116/131 users) then tail-jumps on
+InitThread 0x42b538 # called from InitSys between the kernel patchers; bozo_symbolmap candidate (same shape 0.93 between topThread and iWakeupThread)
+sceFsInit 0x42f3b0 # sceSifInitRpc, two sceSifAddCmdHandler, sceSifBindRpc of the fileio server; called first by every sce* file call
+sceOpen 0x42f8b0 # creates "SceStdioOpenSema"
+sceClose 0x42fb40 # creates "SceStdioCloseSema"
+sceLseek 0x42fcb8 # creates "SceStdioLseekSema"
+sceRead 0x42fef8 # creates "SceStdioReadSema", write-backs the buffer
+sceWrite 0x430168 # creates "SceStdioWriteSema"
+sceIoctl 0x430428 # creates "SceStdioIoctlSema" (sceIoctl2 is the next one, "SceStdioIoctl2Sema")
+sceCdSearchFile 0x2c8448 # "Libcdvd bind err CdSearchFile", "ee call cmd search %s"
+sceCdSync 0x2c8958 # "N cmd wait"; called by ncmd_prechk
+sceCdSyncS 0x2c89f8 # "S cmd wait"; called by scmd_prechk
+scePrintf 0x42d210 # every SDK library's message (libcdvd, libpad, libipu) goes through it; disables interrupts around 0x42c310
+sceSifInitRpc 0x42dae8 # sceSifInitCmd, four sceSifAddCmdHandler, sceSifSendCmd, sceSifGetSreg; called before every sceSifBindRpc loop
+sceSifAddCmdHandler 0x42d670 # called 4x by sceSifInitRpc and by sceFsInit between DI/EI
+sceSifRemoveCmdHandler 0x42d6e8 # called by cdvd_exit and scePadEnd (the matching teardown of 0x42d670)
+scePadRead 0x2b4628 # (port, slot, data): reads the pad DMA area (0x2b4478) and memcpy's it out; after scePadGetFrameCount
+scePadGetState 0x2b46a0 # (port, slot): same DMA area read as scePadRead, no copy; next after it
+sceSifLoadModule 0x433728 # wrapper of _sceSifLoadModule (0x433500, loadfile RPC with strncpy of the path), t0 = 0; the game's only loader (9 call sites)
+sceSifRebootIop 0x433c58 # "rom0:UDNL ", "too long parameter '%s'", sceSifExitRpc, sceSifResetIop
+sceCdMmode 0x2c9860 # game init (0x298e18): sceSifInitRpc; sceCdInit; if disk type == 0x14 (DVD) call it with 2 (SCECdDVD) else 1; libcdvd S command through scmd_prechk
+sceCdReadClock 0x2c9958 # libcdvd S command 1 with a 16-byte result; called by the game's clock code (0x119fa8, 0x4139f8)
+sceSifSyncIop 0x433c08 # sceSifGetReg (syscall 122) & 0x40000 (SMFLAG IOP boot done) -> 1 else 0; called in a loop right after sceSifRebootIop (0x1c7da8/0x1c7dc0, 0x298ed0/0x298ee8)
+sceMtapInit 0x2b54f8 # sceSifInitRpc, sceSifBindRpc, "libmtap: Module version mismatch", "[libmtap.a = %d.%d, mtapman.irx = %d.%d]"
+sceMtapPortOpen 0x2b5618 # "sceMtapPortOpen: rpc error" (fno 1)
+sceMtapPortClose 0x2b5688 # "sceMtapPortClose: rpc error" (fno 2)
+sceMtapGetConnection 0x2b57d8 # "sceMtapGetConnection: rpc error" (fno 3)
+sceMtapChangeThreadPriority 0x2b5848 # "sceMtapChangeThreadPriority: rpc error" (fno 4)
+sceMtapGetModVersion 0x2b58b8 # "sceMtapGetModVersion: rpc error" (fno 5)
+scePadInit2 0x2b3f38 # right after scePadInit, which calls it (reference order: scePadInit, scePadInit2, scePadEnd)
+scePadSetReqState 0x2b4750 # between scePadStateIntToStr and scePadGetReqState as in the reference
+scePadInfoAct 0x2b4898 # after scePadReqIntToStr; reference order InfoAct, InfoComb, InfoMode (sizes 280/288)
+scePadInfoComb 0x2b49b0 # second of the three (280/284)
+scePadInfoMode 0x2b4ac8 # third, just before scePadSetMainMode (312 bytes, the reference's size exactly)
+scePadSetActDirect 0x2b4cb8 # between scePadSetMainMode and scePadSetActAlign; sends the act data via the pad SetDma helper
+sceMcInit 0x2c6608 # "sceMc_sema_regs", "bind error libmc", fno 0xfe, "libmc: too old release of mcserv.irx"
+sceMcEnd 0x2c6830 # sceMcSync then deletes the two libmc semaphores
+sceMcChangeThreadPriority 0x2c6898 # libmc fno 0x14, one argument, no-wait call
+sceMcGetSlotMax 0x2c6958 # libmc fno 0x15, waits, returns the reply word
+sceMcOpen 0x2c6a18 # libmc fno 2 (open), strncpy of the name
+sceMcMkdir 0x2c6b40 # calls sceMcOpen (0x2c6a18) with a directory mode
+sceMcClose 0x2c6b78 # libmc fno 3
+sceMcSeek 0x2c6c38 # libmc fno 4
+sceMcRead 0x2c6dc8 # libmc fno 5, write-backs the buffer
+sceMcWrite 0x2c6ee0 # libmc fno 6, FlushCache
+sceMcSync 0x2c7058 # PollSema/WaitSema on libmc's command semaphore; called by sceMcInit and sceMcEnd
+sceMcGetInfo 0x2c7178 # libmc fno 1, write-back of the result area
+sceMcGetDir 0x2c7368 # libmc fno 0xd, strncpy of the pattern
+sceMcChdir 0x2c7548 # libmc fno 0xc, strncpy of the path
+sceMcFormat 0x2c7688 # libmc fno 0x10
+sceMcDelete 0x2c7758 # libmc fno 0xf, strncpy of the name
+sceMcFlush 0x2c7878 # libmc fno 0xa
+sceMcSetFileInfo 0x2c7938 # libmc fno 0xe, one name
+sceMcRename 0x2c7b08 # libmc fno 0xe with two names (old, new)
+sceMcUnformat 0x2c7c60 # libmc fno 0x11
+sceMcGetEntSpace 0x2c7d30 # libmc fno 0x12, strncpy of the path
+sceGsResetPath 0x2b3440 # VIF1_FBRST = 1, VIF1_ERR = 2, VU1 reset (ctc2 vi28 |= 0x200, wait VPU_STAT bit 8), two qwords to the VIF1 FIFO, GIF_CTRL = 1; called by NGL's GS init (0x297800) after sceGsResetGraph
+sceGsResetGraph 0x35f1b8 # GS CSR = 0x200 (reset), GsPutIMR(0xff00), replaces the vsync INTC handler; first function of libgraph before sceGsGetGParam (0x35f348)
+sceGsSyncVCallback 0x3600a8 # RemoveIntcHandler of the old, AddIntcHandler of the new INTC 2 handler, returns the old; last libgraph function before NVL
+sceGsExecStoreImage 0x35fa18 # "sceGsExecStoreImage: Enough data does not reach VIF1"

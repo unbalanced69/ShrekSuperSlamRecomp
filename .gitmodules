@@ -1,0 +1,4 @@
+[submodule "ps2recomp"]
+	path = ps2recomp
+	url = https://github.com/TheBozos/BozoEngine.git
+	branch = feature/shrek-superslam-support

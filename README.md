@@ -1,0 +1,70 @@
+# Shrek SuperSlam — native PC port (work in progress)
+
+A native Windows build of **DreamWorks Shrek SuperSlam** (PS2, USA, SLUS-21197), made by statically recompiling the
+game's MIPS executable to C++ and linking it against [BozoEngine](https://github.com/TheBozos/BozoEngine)'s runtime. It is
+not an emulator. **No game data is in this repository**: you build it from your own copy of the game.
+
+## Status
+
+Early bring-up. Headless only (no window, picture or sound yet). See "Known gaps".
+
+## Requirements (Windows)
+
+- Visual Studio 2022 (Build Tools are enough) with the *C++ Clang tools for Windows* component, or MSYS2 UCRT64 GCC 13+
+  with CMake and Ninja on PATH. `scripts/toolchain.sh` finds either.
+- Git for Windows (its bash runs the scripts), Python 3.8+.
+- FFmpeg development files (shared LGPL build: `include/`, `lib/`, `bin/`) for the movies: set `SHREK_FFMPEG_ROOT`.
+- Your own disc image of Shrek SuperSlam (USA): a 2048-byte `.iso`, or a `.cue`/`.bin`.
+
+## Build
+
+```sh
+git clone --recurse-submodules <this repo> && cd shrek-superslam-recomp
+SHREK_FFMPEG_ROOT=/path/to/ffmpeg JOBS=8 scripts/setup.sh "/path/to/DreamWorks Shrek - SuperSlam (USA).iso"
+```
+
+`setup.sh` builds the recompiler, extracts `SLUS_211.97` and the IOP modules into `disc/`, checks their SHA-1 against
+the known release (`SHREK_SKIP_VERIFY=1` for another revision; expect breakage), recompiles the executable into
+`build/generated/` and builds `build/shrek-recomp`. A 2048-byte `.iso` is read where it is (recorded in `disc/disc.txt`).
+`JOBS` caps parallel compiles (default: one per 4 GB of RAM; the generated C++ is ~76 MB).
+
+## Run
+
+```sh
+./shrek.sh --frames 600          # headless, 600 frames, then a report
+SHREK_STATS=1 ./shrek.sh --frames 600
+```
+
+| Option / variable | Meaning |
+|---|---|
+| `--disc-dir` / `SHREK_DISC_DIR` | folder `setup.sh` wrote (default `disc/`) |
+| `--iso` / `SHREK_ISO` | disc image to stream from (default: `disc.txt`'s `iso=`) |
+| `--frames` / `SHREK_FRAMES` | stop after N frames (0: run until the game ends) |
+| `--pad-script` / `SHREK_PAD_SCRIPT` | scripted controller input (BozoEngine pad script) |
+| `--card-dir` / `SHREK_CARD_DIR` | memory card folder |
+| `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
+| `SHREK_STATS=1` | report threads, I/O sites and library calls at the end |
+| `SHREK_PROFILE_IO=1` | count I/O accesses per site (with `SHREK_STATS`) |
+
+## How it fits together
+
+- `ps2recomp/` — BozoEngine, pinned on the branch `feature/shrek-superslam-support`.
+- `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
+  Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
+- `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions.
+- Generated code is never edited or committed: fixes go into the symbol map, the port, or the engine.
+
+## Known gaps
+
+- No window, rendering, audio output or controller input yet.
+- Movies (`DATA/MOVIES/*.M2V`) and libmpeg not wired yet.
+
+## Contributing
+
+Install the hook that refuses game data: `git config core.hooksPath scripts/hooks` (`setup.sh` does it). Never commit
+anything from `disc/`, `build/` or `work/`, nor images, executables, modules, saves or captures.
+
+## Legal
+
+Not affiliated with or endorsed by DreamWorks, Activision or Shaba Games. Shrek SuperSlam is their property. This
+repository contains no game code or data; you must supply your own legally obtained copy of the game.

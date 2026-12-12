@@ -1,0 +1,159 @@
+// shrek-recomp: Shrek SuperSlam on BozoEngine's free host. For now headless only: it runs as fast as it can with no
+// window, no sound output and no input but a pad script, and reports how far the game got.
+//
+//   shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] [--card-dir DIR] [--printf] [--quiet]
+//
+// Defaults come from the environment, then from the build: SHREK_DISC_DIR (the folder scripts/disc.py wrote:
+// SLUS_211.97, disc.txt), SHREK_ISO (else disc.txt's iso= line), SHREK_FRAMES, SHREK_PAD_SCRIPT, SHREK_CARD_DIR,
+// SHREK_PRINTF=1 (the game's printf), SHREK_STATS=1 (a call/io/thread report at the end). See README.
+#include "bozo/ee/dispatcher.h"
+#include "bozo/host/free_host.h"
+#include "bozo/port.h"
+
+#include "shrek_functions.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace
+{
+    std::string env(const char *name, const std::string &fallback = {})
+    {
+        const char *v = std::getenv(name);
+        return v && *v ? std::string(v) : fallback;
+    }
+
+    // The disc image disc.py recorded (its iso= line): a 2048-byte image is read where the player keeps it.
+    std::string recordedIso(const std::filesystem::path &dir)
+    {
+        std::ifstream in(dir / "disc.txt");
+        for (std::string line; std::getline(in, line);)
+            if (line.rfind("iso=", 0) == 0)
+            {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                    line.pop_back();
+                return line.substr(4);
+            }
+        return (dir / "game.iso").string();
+    }
+
+    int usage()
+    {
+        std::fprintf(stderr, "usage: shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] "
+                             "[--card-dir DIR] [--printf] [--quiet]\n");
+        return 2;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    std::string discDir = env("SHREK_DISC_DIR", SHREK_DEFAULT_DISC_DIR);
+    std::string iso = env("SHREK_ISO");
+    bozo::host::FreeOptions opt;
+    opt.frames = static_cast<uint32_t>(std::strtoul(env("SHREK_FRAMES", "0").c_str(), nullptr, 0));
+    opt.padScript = env("SHREK_PAD_SCRIPT");
+    opt.cardDir = env("SHREK_CARD_DIR");
+    opt.printGameOutput = env("SHREK_PRINTF") == "1";
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string a = argv[i];
+        auto value = [&](std::string &out) {
+            if (i + 1 >= argc)
+                return false;
+            out = argv[++i];
+            return true;
+        };
+        std::string v;
+        if (a == "--disc-dir" && value(v))
+            discDir = v;
+        else if (a == "--iso" && value(v))
+            iso = v;
+        else if (a == "--frames" && value(v))
+            opt.frames = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 0));
+        else if (a == "--pad-script" && value(v))
+            opt.padScript = v;
+        else if (a == "--card-dir" && value(v))
+            opt.cardDir = v;
+        else if (a == "--printf")
+            opt.printGameOutput = true;
+        else if (a == "--quiet")
+            opt.quiet = true;
+        else
+            return usage();
+    }
+    const std::filesystem::path dir(discDir);
+    opt.elf = (dir / "SLUS_211.97").string();
+    opt.iso = iso.empty() ? recordedIso(dir) : iso;
+    opt.symbolMap = SHREK_SYMBOL_MAP;
+    opt.advanceLibrariesWhileStalled = true;
+    opt.profileIo = env("SHREK_PROFILE_IO") == "1";
+    const bool statsReport = env("SHREK_STATS") == "1";
+    for (const std::string &f : {opt.elf, opt.iso})
+        if (!std::filesystem::exists(f))
+        {
+            std::fprintf(stderr, "shrek-recomp: %s is missing: run scripts/setup.sh with your own disc image\n", f.c_str());
+            return 1;
+        }
+
+    bozo::host::FreeHost host(opt);
+    bozo::ee::Dispatcher d(host);
+    d.setFunctions(shrek_function_table, shrek_function_count, shrek_resume_table, shrek_resume_count);
+    bozo::port::Registry registry;
+    if (const bozo::port::Port *p = bozo::port::port(); p && p->install)
+        p->install(registry);
+    const auto missing = bozo::port::undeclared(registry, shrek_external_table, shrek_external_count);
+    for (uint32_t a : missing)
+        std::fprintf(stderr, "shrek-recomp: override 0x%x is not an external of the generated code (port/overrides.txt)\n", a);
+    if (!missing.empty())
+        return 1;
+    std::string error;
+    if (!host.setUp(d, shrek_external_table, shrek_external_count, &registry, error))
+    {
+        std::fprintf(stderr, "shrek-recomp: %s\n", error.c_str());
+        return 1;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t frames = host.run();
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const bozo::host::FreeStats &s = host.stats();
+    if (statsReport)
+    {
+        const bozo::ee::Kernel &k = d.kernel();
+        std::fprintf(stderr, "shrek-recomp: vblanks %u\n", k.vblankCount());
+        std::vector<std::pair<uint64_t, std::pair<uint32_t, uint32_t>>> sites;
+        for (const auto &[site, n] : s.ioSites)
+            sites.emplace_back(n[0] + n[1], site);
+        std::sort(sites.rbegin(), sites.rend());
+        for (size_t i = 0; i < sites.size() && i < 12; ++i)
+            std::fprintf(stderr, "shrek-recomp: io x%llu at 0x%x (%s) address 0x%x\n", static_cast<unsigned long long>(sites[i].first),
+                         sites[i].second.first, host.functionAt(sites[i].second.first).c_str(), sites[i].second.second);
+        for (const auto &[id, t] : k.threads())
+        {
+            const R5900Context &c = t->frames.back()->ctx;
+            std::fprintf(stderr, "shrek-recomp: thread %d priority %u depth %u pc %s ra %s\n", id, t->priority, t->depth(),
+                         host.functionAt(c.pc).c_str(), host.functionAt(c.r[31].uw[0]).c_str());
+        }
+        std::vector<std::pair<uint64_t, const char *>> byName;
+        for (const auto &[name, count] : s.libraryByName)
+            byName.emplace_back(count, name);
+        std::sort(byName.rbegin(), byName.rend());
+        for (const auto &[count, name] : byName)
+            std::fprintf(stderr, "shrek-recomp: library %-28s x%llu\n", name, static_cast<unsigned long long>(count));
+    }
+    std::fprintf(stderr, "shrek-recomp: %llu frames in %.2f s; end: %s\n", static_cast<unsigned long long>(frames), secs,
+                 host.endReason().c_str());
+    std::fprintf(stderr, "shrek-recomp: calls: library %llu, kernel %llu, override %llu, vu0 %llu; io %llu (unknown %llu)\n",
+                 (unsigned long long)s.libraryCalls, (unsigned long long)s.kernelCalls, (unsigned long long)s.overrideCalls,
+                 (unsigned long long)s.vu0Calls, (unsigned long long)s.ioAccesses, (unsigned long long)s.ioUnknown);
+    for (const auto &[name, count] : s.unanswered)
+        std::fprintf(stderr, "shrek-recomp: UNANSWERED %s x%llu\n", name.c_str(), (unsigned long long)count);
+    const bool ok = s.unanswered.empty() && host.endReason().rfind("FAULT", 0) != 0;
+    return ok ? 0 : 1;
+}

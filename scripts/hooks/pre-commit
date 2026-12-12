@@ -1,0 +1,39 @@
+#!/bin/sh
+# Refuses commits that would add game data: disc images, PS2 executables and modules, BIOS dumps, saves, captures,
+# generated code, or any file over the size limit. Install: git config core.hooksPath scripts/hooks
+# (scripts/setup.sh does this). SHREK_HOOK_MAX_KB overrides the size limit (default 512 KB).
+max_kb=${SHREK_HOOK_MAX_KB:-512}
+fail=0
+z=$(printf '\001')
+git diff --cached --name-only --diff-filter=ACMR -z | tr '\0' '\n' | {
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    lower=$(printf '%s' "$f" | tr 'A-Z' 'a-z')
+    base=${lower##*/}
+    case "$lower" in
+      disc/*|generated/*|build*/*|gen/*|work/*)
+        echo "pre-commit: refusing '$f' (game data / generated / build path)"; fail=1; continue;;
+    esac
+    case "$base" in
+      *.iso|*.bin|*.cue|*.img|*.mdf|*.mds|*.nrg|*.chd|*.cso|*.zso|*.elf|*.irx|*.rom|*.mcd|*.mc2|*.ps2|*.ppm|*.wav|*.raw|*.clg|*.ref|*.sav|*.state|\
+      slus_*|scus_*|sles_*|sces_*|slps_*|slpm_*|scps_*|*bios*|*.ssh|*.asf|*.bnk|*.mpc|*.sfn|*.pss|*.m2v|*.dat|*.dir|*.hdr|*.img)
+        echo "pre-commit: refusing '$f' (game data by name/extension)"; fail=1; continue;;
+    esac
+    # Size: the staged blob, not the working file.
+    size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+    if [ "$size" -gt $((max_kb * 1024)) ]; then
+      echo "pre-commit: refusing '$f' ($size bytes > ${max_kb} KB; game data or generated code?)"; fail=1; continue
+    fi
+    # Content: an ELF (a PS2 executable or IRX) under any name.
+    magic=$(git cat-file -p ":$f" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')
+    if [ "$magic" = "7f454c46" ]; then
+      echo "pre-commit: refusing '$f' (an ELF executable)"; fail=1; continue
+    fi
+  done
+  exit $fail
+}
+status=$?
+if [ $status -ne 0 ]; then
+  echo "pre-commit: game data is never committed (see README, Legal). Unstage it with: git rm --cached <file> (or git restore --staged <file>)"
+fi
+exit $status

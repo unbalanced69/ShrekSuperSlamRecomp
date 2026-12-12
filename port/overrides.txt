@@ -1,0 +1,2 @@
+# Port overrides of Shrek SuperSlam functions (bozo-externals --overrides): "override 0xADDR # name".
+# Each must be registered in src/port.cpp.

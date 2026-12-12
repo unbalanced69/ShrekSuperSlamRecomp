@@ -1,0 +1,60 @@
+# ---- Game data: never committed. Every player supplies their own disc. ----
+/disc/
+*.iso
+*.bin
+*.cue
+*.img
+*.mdf
+*.mds
+*.nrg
+*.chd
+*.cso
+*.zso
+# PS2 executables and modules extracted from a disc (SLUS_200.00, SCUS_*, SLES_*, ...), IOP modules, BIOS
+SLUS_*
+SCUS_*
+SLES_*
+SCES_*
+SLPS_*
+SLPM_*
+SCPS_*
+*.elf
+*.ELF
+*.irx
+*.IRX
+*.IMG
+*.rom
+*.ROM
+*bios*
+*BIOS*
+# Saves, dumps, captures
+*.mcd
+*.mc2
+*.ps2
+*.ppm
+*.png
+*.wav
+*.raw
+*.clg
+*.ref
+*.sav
+*.state
+# ---- Build output and generated code (made from the disc) ----
+/build*/
+/generated/
+/gen*/
+# ---- Local working notes ----
+/work/
+# Editors
+.vs/
+.vscode/
+*.swp
+# Shrek SuperSlam's disc files, by name
+*.m2v
+*.M2V
+*.DAT
+*.DIR
+*.HDR
+STRIDENT.BIN
+SKU.INI
+SYSTEM.CNF
