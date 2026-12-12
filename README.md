@@ -7,8 +7,8 @@ not an emulator. **No game data is in this repository**: you build it from your 
 ## Status
 
 Early bring-up. In a window the intro movies play and the front end's menus draw in full (VIF1, VU0/VU1 microcode and
-the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound drivers start
-but nothing plays out yet. Gameplay is untested. See "Known gaps".
+the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound plays: the
+disc's SDRDRV runs translated on BozoEngine's libsd and mixer. Gameplay is untested. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -51,7 +51,9 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
 | `SHREK_CAPTURE=300,900`, `SHREK_CAPTURE_DIR` | save the picture as a PNG after those frames (keep captures out of the repo) |
 | `SHREK_HIDDEN=1` | with captures: render without showing the window (checks) |
-| `SHREK_WINDOW_STATS=1` | frame rate and frame times every 2 s |
+| `SHREK_WINDOW_STATS=1` | frame rate, frame times and the sound queue every 2 s |
+| `SHREK_AUDIO_DUMP=file` | also write the sound there (raw 48 kHz stereo 16-bit; headless too) |
+| `SHREK_FRAME_CLOCK=1` | every 60 frames, the EE time, vblanks and sound they took (pacing checks) |
 | `SHREK_STATS=1` | report threads, I/O sites and library calls at the end |
 | `SHREK_PROFILE_IO=1` | count I/O accesses per site (with `SHREK_STATS`) |
 | `SHREK_GS=0` | skip the VIF1/VU1/GS model (debugging only: NGL then times out on VIF1) |
@@ -78,7 +80,7 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 - Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
   (`SHREK_GS_STATS=1`).
-- No audio output yet; controller input in the window is untested; the memory card is untested.
+- Controller input in the window and the memory card are untested.
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 
 ## Contributing

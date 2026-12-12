@@ -11,9 +11,15 @@
 #include "vu1.h"
 #include "shrek_functions.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+
+extern std::atomic<uint64_t> shrekAudioFrames;
 
 namespace
 {
@@ -43,9 +49,31 @@ namespace
     {
         const uint32_t ra = ctx->r[31].uw[0];
         func_0x320e98(rdram, ctx, rt);
+        // SHREK_FRAME_CLOCK=1: every 60 frames, the EE time and vblanks they took (pacing checks).
+        static const bool clockLog = [] { const char *e = std::getenv("SHREK_FRAME_CLOCK"); return e && *e == '1'; }();
+        if (clockLog)
+        {
+            static uint64_t frames = 0, lastNow = 0, lastVblanks = 0, lastAudio = 0;
+            if (++frames % 60 == 0)
+            {
+                const uint64_t now = bozo::port::now(rt), vb = bozo::port::vblankCount(rt);
+                const uint64_t audio = shrekAudioFrames.load();
+                std::fprintf(stderr, "[shrek:clock] frame %llu: 60 frames took %.2f fields of EE time, %llu vblanks, %.2f fields of sound\n",
+                             (unsigned long long)frames, double(now - lastNow) / (294912000.0 / 60.0), (unsigned long long)(vb - lastVblanks),
+                             double(audio - lastAudio) / 800.0);
+                lastAudio = audio;
+                lastNow = now;
+                lastVblanks = vb;
+            }
+        }
+        // The game's own EE time this frame: from the last frame end (after the host's charge for lag) to this one (before).
+        static uint64_t lastAfter = 0;
+        const uint64_t before = bozo::port::now(rt);
+        const uint64_t gameCycles = lastAfter != 0 && before > lastAfter ? before - lastAfter : 0;
         bozo::port::frameEnd(rt, ctx);
+        lastAfter = bozo::port::now(rt);
         if (bozo::port::realTime(rt))
-            shrek::display::frameEnd();
+            shrek::display::frameEnd(gameCycles);
         else
             shrek::gs::frameEnd(false);
         ctx->pc = ra;

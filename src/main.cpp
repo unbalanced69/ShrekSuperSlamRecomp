@@ -26,6 +26,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,9 @@ namespace
         return 2;
     }
 }
+
+// The sound frames given out so far (SHREK_FRAME_CLOCK's report, src/port.cpp).
+std::atomic<uint64_t> shrekAudioFrames{0};
 
 int main(int argc, char **argv)
 {
@@ -150,6 +154,13 @@ int main(int argc, char **argv)
     host.libraries().mpegOptions.sdkNodata = true;
     // The IOP's sound: SDRDRV translated, on the native libsd and mixer (src/sound.cpp).
     shrek::Sound sound(host.libraries());
+    // SHREK_AUDIO_DUMP=file: the mixer's output, also written there (raw 48 kHz stereo 16-bit; headless too).
+    static std::FILE *audioDump = [] { const char *e = std::getenv("SHREK_AUDIO_DUMP"); return e && *e ? std::fopen(e, "wb") : nullptr; }();
+    if (audioDump)
+        host.onAudio = [](uint64_t, const int16_t *samples, size_t count) {
+            std::fwrite(samples, sizeof(int16_t), count * 2, audioDump);
+            shrekAudioFrames += count;
+        };
     // The game's VIF1/GIF DMA: VIF1's stream (with its interrupt handshake) and VU1 run, the GS packets translated
     // (src/gs.cpp, src/vu1.cpp); headless, the GS state is kept and nothing drawn. SHREK_GS=0: none of it.
     if (env("SHREK_GS") != "0")
@@ -196,10 +207,17 @@ int main(int argc, char **argv)
         bozo::app::DevicePad pad;
         if (opt.padScript.empty())
             host.libraries().pad.input = &pad;
-        bozo::app::AudioDevice audio{bozo::app::AudioOptions{}};
+        bozo::app::AudioOptions audioOptions;
+        audioOptions.stats = env("SHREK_WINDOW_STATS") == "1"; // the sound queue's state every 2 s too
+        bozo::app::AudioDevice audio(audioOptions);
         if (!audio.open())
             std::fprintf(stderr, "shrek-recomp: no sound device: running without sound\n");
-        host.onAudio = [&audio](uint64_t, const int16_t *samples, size_t count) { audio.push(samples, count); };
+        host.onAudio = [&audio](uint64_t, const int16_t *samples, size_t count) {
+            if (audioDump)
+                std::fwrite(samples, sizeof(int16_t), count * 2, audioDump);
+            shrekAudioFrames += count;
+            audio.push(samples, count);
+        };
         bozo::app::WindowOptions w;
         w.title = id.title;
         w.videoSettings = true; // video.ini (F2's Video tab) and --fullscreen over it
