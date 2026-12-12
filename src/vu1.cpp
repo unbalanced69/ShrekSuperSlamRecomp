@@ -9,6 +9,8 @@
 // program after the next pair. Floats are the PC's (no PS2 overflow rules beyond clamping to the largest finite).
 #include "vu1.h"
 
+#include "bozo/context.h"
+
 #include "gs.h"
 
 #include <algorithm>
@@ -179,15 +181,17 @@ namespace shrek::vu1
             return ((clip << 6) | bits) & 0xFFFFFFu;
         }
 
-        Unit g_vu;
+        // The unit the interpreter runs: VU1, or VU0 while runVu0 runs one of its microprograms.
+        Unit g_vu1;
+        Unit *g_unit = &g_vu1;
         uint32_t g_programStart = 0, g_pc = 0; // the running program's start and pair (dumps)
         // SHREK_VU_DUMP: the last pairs run (pc, vi1..vi15, clip), printed with the dump.
         struct Step { uint16_t pc; uint16_t vi[16]; uint32_t clip; };
         std::array<Step, 4096> g_steps{};
         uint32_t g_stepAt = 0;
         const bool g_stepTrace = std::getenv("SHREK_VU_DUMP") != nullptr;
-        Vec &memVec(uint32_t qw) { return *reinterpret_cast<Vec *>(g_vu.mem + 16 * (qw & Unit::qwMask)); }
-        uint32_t &memWord(uint32_t qw, int field) { return reinterpret_cast<uint32_t *>(g_vu.mem + 16 * (qw & Unit::qwMask))[field]; }
+        Vec &memVec(uint32_t qw) { return *reinterpret_cast<Vec *>((*g_unit).mem + 16 * (qw & Unit::qwMask)); }
+        uint32_t &memWord(uint32_t qw, int field) { return reinterpret_cast<uint32_t *>((*g_unit).mem + 16 * (qw & Unit::qwMask))[field]; }
 
         // ---- The VIF ------------------------------------------------------------------------------------------------
         uint32_t g_mark = 0; // the last MARK VIFcode's immediate (VIF1_MARK)
@@ -213,7 +217,7 @@ namespace shrek::vu1
 
         void upper(uint32_t w, UpperResult &out)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             const uint32_t dest = (w >> 21) & 0xFu, ft = (w >> 16) & 31u, fs = (w >> 11) & 31u, fd = (w >> 6) & 31u;
             const uint32_t op = w & 0x3Fu, bc = w & 3u;
             Vec S = v.vf[fs], T = v.vf[ft]; // as operands (vuF)
@@ -350,7 +354,7 @@ namespace shrek::vu1
 
         void commitUpper(const UpperResult &u)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             if (u.clip)
                 v.clip = u.clipValue;
             if (!u.writes)
@@ -541,7 +545,7 @@ namespace shrek::vu1
 
         __m128 upperArith(const Decoded &d)
         {
-            const Unit &v = g_vu;
+            const Unit &v = (*g_unit);
             const __m128 a = _mm_loadu_ps(v.vf[d.fs].f);
             __m128 b;
             switch (d.operand)
@@ -558,7 +562,7 @@ namespace shrek::vu1
         template <int Fn, int Operand>
         [[gnu::always_inline]] inline __m128 arithT(const Decoded &d)
         {
-            const Unit &v = g_vu;
+            const Unit &v = (*g_unit);
             const __m128 a = vuV(_mm_loadu_ps(v.vf[d.fs].f));
             __m128 b;
             if constexpr (Operand == 0) b = _mm_loadu_ps(v.vf[d.ft].f);
@@ -604,7 +608,7 @@ namespace shrek::vu1
         template <bool Flags = true>
         [[gnu::always_inline]] inline void commitArith(const Decoded &d, __m128 r)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             if (!d.toAcc && d.fd == 0)
                 return; // vf0: no write, no flags
             float *dst = d.toAcc ? v.acc.f : v.vf[d.fd].f;
@@ -619,14 +623,14 @@ namespace shrek::vu1
         uint32_t clipRead()
         {
             static const uint32_t back = [] { const char *e = std::getenv("SHREK_VU_CLIPDELAY"); return e ? uint32_t(std::atoi(e)) : 4u; }();
-            const Unit &v = g_vu;
+            const Unit &v = (*g_unit);
             return back ? v.clipHistory[(v.macAt - back) & 3u] : v.clip;
         }
 
         // The lower instruction of a pair. Returns a branch target (byte address) or -1.
         int64_t lower(uint32_t w, uint32_t pc, bool loi)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             const uint32_t dest = (w >> 21) & 0xFu, it = (w >> 16) & 31u, is = (w >> 11) & 31u, id = (w >> 6) & 31u;
             const int32_t imm11 = static_cast<int32_t>(w << 21) >> 21;
             auto setVi = [&](uint32_t r, uint32_t value) { if (r & 15u) v.vi[r & 15u] = static_cast<uint16_t>(value); };
@@ -775,7 +779,7 @@ namespace shrek::vu1
         // The lower instruction from its decoding: the common ones here, the rest through lower().
         [[gnu::always_inline]] inline int64_t lowerFast(const Decoded &d, uint32_t lo, uint32_t pc, bool loi)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             auto vi = [&](uint32_t r) -> uint32_t { return v.vi[r & 15u]; };
             auto setVi = [&](uint32_t r, uint32_t value) { if (r & 15u) v.vi[r & 15u] = static_cast<uint16_t>(value); };
             auto setVf = [&](uint32_t r, __m128 value) {
@@ -876,7 +880,7 @@ namespace shrek::vu1
         template <bool Flags = true>
         [[gnu::always_inline]] inline int pairStep(const Decoded &d, uint32_t lo, uint32_t up, uint32_t pc, Run &r)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
             ++r.pairs;
             // Q's pending result lands; a DIV / SQRT / RSQRT issued while the divider is busy waits for it, and so
             // does a WAITQ: it stalls the whole pair, so the upper instruction beside it reads the new Q (KFF's
@@ -969,12 +973,12 @@ namespace shrek::vu1
             // FSEQ, FSOR, FSSET, FMEQ, FMAND, FMOR; a lower word under an upper's I bit is data, not an instruction).
             for (uint32_t k = 0; k < 2048; ++k)
             {
-                const uint32_t lo = g_vu.micro[k * 2], up = g_vu.micro[k * 2 + 1];
+                const uint32_t lo = (*g_unit).micro[k * 2], up = (*g_unit).micro[k * 2 + 1];
                 if (!((up >> 31) & 1u) && !(lo >> 31) && (lo >> 25) >= 0x14 && (lo >> 25) <= 0x1B && (lo >> 25) != 0x19)
                     return;
             }
             for (const CompiledBlock &b : kCompiledBlocks)
-                if (std::memcmp(&g_vu.micro[b.addr * 2], b.words, b.pairs * 8) == 0)
+                if (std::memcmp(&(*g_unit).micro[b.addr * 2], b.words, b.pairs * 8) == 0)
                     for (uint32_t k = 0; k < b.pairs; ++k)
                         g_compiledAt[b.addr + k] = b.run;
         }
@@ -983,7 +987,7 @@ namespace shrek::vu1
         // A program from pc (bytes) to its end: pair by pair, through the generated code where it matches.
         void interpret(uint32_t pc)
         {
-            Unit &v = g_vu;
+            Unit &v = (*g_unit);
 #if SHREK_VU1_COMPILED
             if (g_compiledStale)
                 refreshCompiled();
@@ -993,7 +997,7 @@ namespace shrek::vu1
             struct Count // the pairs run, however the program stops
             {
                 Run &r;
-                ~Count() { g_vu.pairs += r.pairs; }
+                ~Count() { (*g_unit).pairs += r.pairs; }
             } count{r};
             while (r.steps < kRunawayPairs)
             {
@@ -1034,8 +1038,8 @@ namespace shrek::vu1
             f.itop = f.itops;
             f.dbf = !f.dbf;
             f.tops = f.base + (f.dbf ? f.offset : 0);
-            ++g_vu.programs;
-            g_vu.vi[0] = 0;
+            ++(*g_unit).programs;
+            (*g_unit).vi[0] = 0;
             const auto t0 = std::chrono::steady_clock::now();
             interpret(pcBytes & Unit::pcMask);
             g_vuNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -1208,7 +1212,7 @@ namespace shrek::vu1
             case 0x04: f.itops = imm & 0x3FFu; break;                                  // ITOP
             case 0x05: f.mode = imm & 3u; break;                                       // STMOD
             case 0x14: case 0x15: startProgram(imm * 8u); break;                       // MSCAL, MSCALF
-            case 0x17: startProgram(g_vu.tpc); break;                                  // MSCNT
+            case 0x17: startProgram((*g_unit).tpc); break;                                  // MSCNT
             case 0x20: std::memcpy(&f.mask, data, 4); break;                           // STMASK
             case 0x30: std::memcpy(f.row, data, 16); break;                            // STROW
             case 0x31: std::memcpy(f.col, data, 16); break;                            // STCOL
@@ -1217,7 +1221,7 @@ namespace shrek::vu1
                 uint32_t num = (code >> 16) & 0xFFu;
                 if (!num) num = 256;
                 for (uint32_t k = 0; k < num; ++k)
-                    std::memcpy(&g_vu.micro[((imm + k) & 2047u) * 2], data + 8 * k, 8);
+                    std::memcpy(&(*g_unit).micro[((imm + k) & 2047u) * 2], data + 8 * k, 8);
 #if SHREK_VU1_COMPILED
                 g_compiledStale = true;
 #endif
@@ -1315,6 +1319,53 @@ namespace shrek::vu1
 
     uint32_t mark() { return g_mark; }
 
+    void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes)
+    {
+        // VU0 in micro mode shares its registers with macro mode (the EE's COP2 state in ctx): loaded, run, written back.
+        // Its 4 KB of data and code are copied in and out (the unit's memories are VU1's size: addresses past 4 KB do
+        // not wrap as VU0's do, nor reach VU1's registers).
+        static Unit vu0;
+        Unit &u = vu0;
+        for (int k = 1; k < 32; ++k)
+            std::memcpy(u.vf[k].f, ctx->vu0_vf[k].f, 16);
+        for (int k = 0; k < 16; ++k)
+            u.vi[k] = static_cast<uint16_t>(ctx->vi[k]);
+        u.vi[0] = 0;
+        std::memcpy(u.acc.f, ctx->vu0_acc.f, 16);
+        u.q = ctx->vu0_q;
+        u.p = ctx->vu0_p;
+        u.i = ctx->vu0_i;
+        u.r = ctx->vu0_r;
+        u.status = ctx->vu0_status;
+        u.mac = static_cast<uint16_t>(ctx->vu0_mac);
+        u.clip = ctx->vu0_clip_flags;
+        u.macHistory.fill(u.mac);
+        u.clipHistory.fill(u.clip);
+        u.qDelay = 0;
+        std::memcpy(u.mem, data, 4096);
+        std::memcpy(u.micro, code, 4096);
+        Unit *const previous = g_unit;
+        g_unit = &u;
+        ++u.programs;
+        interpret(pcBytes & 0xFF8u);
+        g_unit = previous;
+        if (u.qDelay > 0) // a DIV still in flight lands as the program ends
+            u.q = u.pendingQ;
+        for (int k = 1; k < 32; ++k)
+            std::memcpy(ctx->vu0_vf[k].f, u.vf[k].f, 16);
+        for (int k = 1; k < 16; ++k)
+            ctx->vi[k] = u.vi[k];
+        std::memcpy(ctx->vu0_acc.f, u.acc.f, 16);
+        ctx->vu0_q = u.q;
+        ctx->vu0_p = u.p;
+        ctx->vu0_i = u.i;
+        ctx->vu0_r = u.r;
+        ctx->vu0_status = u.status;
+        ctx->vu0_mac = u.mac;
+        ctx->vu0_clip_flags = u.clip;
+        std::memcpy(data, u.mem, 4096);
+    }
+
     void dump(const char *why)
     {
         // SHREK_VU_DUMP=folder: VU1's code and data memory, once, with the program and pc (vu1_micro.bin, vu1_data.bin).
@@ -1326,12 +1377,12 @@ namespace shrek::vu1
         const std::string base = folder;
         if (std::FILE *f = std::fopen((base + "/vu1_micro.bin").c_str(), "wb"))
         {
-            std::fwrite(g_vu.micro, 4, 4096, f);
+            std::fwrite((*g_unit).micro, 4, 4096, f);
             std::fclose(f);
         }
         if (std::FILE *f = std::fopen((base + "/vu1_data.bin").c_str(), "wb"))
         {
-            std::fwrite(g_vu.mem, 1, sizeof(g_vu.mem), f);
+            std::fwrite((*g_unit).mem, 1, sizeof((*g_unit).mem), f);
             std::fclose(f);
         }
         if (std::FILE *f = std::fopen((base + "/vu1_steps.txt").c_str(), "w"))
@@ -1354,17 +1405,17 @@ namespace shrek::vu1
     {
         char line[256];
         std::snprintf(line, sizeof(line), "[shrek:vu1] programs %llu, pairs %llu, kicks %llu, refused %llu, unfinished %llu\n",
-                      (unsigned long long)g_vu.programs, (unsigned long long)g_vu.pairs, (unsigned long long)g_vu.kicks,
-                      (unsigned long long)g_vu.refused, (unsigned long long)g_vu.unfinished);
+                      (unsigned long long)(*g_unit).programs, (unsigned long long)(*g_unit).pairs, (unsigned long long)(*g_unit).kicks,
+                      (unsigned long long)(*g_unit).refused, (unsigned long long)(*g_unit).unfinished);
         std::string out = line;
         std::snprintf(line, sizeof(line), "[shrek:vu1] time running programs %.2f s (%.1f ns a pair)\n", g_vuNanos / 1e9,
-                      g_vu.pairs ? double(g_vuNanos) / double(g_vu.pairs) : 0.0);
+                      (*g_unit).pairs ? double(g_vuNanos) / double((*g_unit).pairs) : 0.0);
         out += line;
         out += "[shrek:vu1] flag ops (10 FCEQ 11 FCSET 12 FCAND 13 FCOR 14-17 FS 18/1a/1b FM 1c FCGET 2f CLIP):";
-        for (uint32_t k = 0; k < g_vu.flagOps.size(); ++k)
-            if (g_vu.flagOps[k])
+        for (uint32_t k = 0; k < (*g_unit).flagOps.size(); ++k)
+            if ((*g_unit).flagOps[k])
             {
-                std::snprintf(line, sizeof(line), " %02x x%llu", k, (unsigned long long)g_vu.flagOps[k]);
+                std::snprintf(line, sizeof(line), " %02x x%llu", k, (unsigned long long)(*g_unit).flagOps[k]);
                 out += line;
             }
         out += "\n[shrek:vif1]";

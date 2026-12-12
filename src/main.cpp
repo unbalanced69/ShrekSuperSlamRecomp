@@ -1,7 +1,9 @@
-// shrek-recomp: Shrek SuperSlam on BozoEngine's free host. For now headless only: it runs as fast as it can with no
-// window, no sound output and no input but a pad script, and reports how far the game got.
+// shrek-recomp: Shrek SuperSlam on BozoEngine's free host. Built with SHREK_APP it opens a window (the game's drawing
+// rendered, the PC's keyboard and gamepads as the controller, the sound played); without it, or with --headless, it
+// runs as fast as it can with no window, no sound output and no input but a pad script, and reports how far it got.
 //
 //   shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] [--card-dir DIR] [--printf] [--quiet]
+//                [--headless] [--fullscreen]
 //
 // Defaults come from the environment, then from the build: SHREK_DISC_DIR (the folder scripts/disc.py wrote:
 // SLUS_211.97, disc.txt), SHREK_ISO (else disc.txt's iso= line), SHREK_FRAMES, SHREK_PAD_SCRIPT, SHREK_CARD_DIR,
@@ -10,9 +12,18 @@
 #include "bozo/host/free_host.h"
 #include "bozo/port.h"
 
+#include "display.h"
 #include "gs.h"
 #include "sound.h"
 #include "shrek_functions.h"
+
+#if SHREK_APP
+#include "bozo/app/app.h"
+#include "bozo/app/audio_device.h"
+#include "bozo/app/device_pad.h"
+#include "bozo/app/video_settings.h"
+#include "bozo/app/window.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -49,7 +60,7 @@ namespace
     int usage()
     {
         std::fprintf(stderr, "usage: shrek-recomp [--disc-dir DIR] [--iso FILE] [--frames N] [--pad-script FILE] "
-                             "[--card-dir DIR] [--printf] [--quiet]\n");
+                             "[--card-dir DIR] [--printf] [--quiet] [--headless] [--fullscreen]\n");
         return 2;
     }
 }
@@ -63,6 +74,8 @@ int main(int argc, char **argv)
     opt.padScript = env("SHREK_PAD_SCRIPT");
     opt.cardDir = env("SHREK_CARD_DIR");
     opt.printGameOutput = env("SHREK_PRINTF") == "1";
+    bool headless = !SHREK_APP || env("SHREK_HEADLESS") == "1";
+    bool fullscreen = false;
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -87,6 +100,10 @@ int main(int argc, char **argv)
             opt.printGameOutput = true;
         else if (a == "--quiet")
             opt.quiet = true;
+        else if (a == "--headless")
+            headless = true;
+        else if (a == "--fullscreen")
+            fullscreen = true;
         else
             return usage();
     }
@@ -95,6 +112,10 @@ int main(int argc, char **argv)
     opt.iso = iso.empty() ? recordedIso(dir) : iso;
     opt.symbolMap = SHREK_SYMBOL_MAP;
     opt.advanceLibrariesWhileStalled = true;
+    // In a window the game runs on the host's clock: its frames held to 60 a second (src/display.cpp), the EE clock
+    // charged when it falls behind (so the sound keeps real time through a slow frame).
+    opt.realTime = !headless;
+    opt.hostTimeClock = !headless;
     opt.profileIo = env("SHREK_PROFILE_IO") == "1";
     const bool statsReport = env("SHREK_STATS") == "1";
     for (const std::string &f : {opt.elf, opt.iso})
@@ -133,7 +154,7 @@ int main(int argc, char **argv)
     // (src/gs.cpp, src/vu1.cpp); headless, the GS state is kept and nothing drawn. SHREK_GS=0: none of it.
     if (env("SHREK_GS") != "0")
         shrek::gs::install(host.libraries(), [&d](uint32_t a, uint32_t n) -> const uint8_t * { return d.runtime().memory.hostPointer(a, n); },
-                           false);
+                           !headless);
     // SHREK_IPU_DUMP=file: every transfer the game starts to the IPU (NVL's movie data), its bytes appended, and each
     // one's address and size on stderr (comparing the stream with the disc's .M2V).
     if (const std::string dump = env("SHREK_IPU_DUMP"); !dump.empty())
@@ -157,7 +178,61 @@ int main(int argc, char **argv)
         };
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const uint64_t frames = host.run();
+    uint64_t frames = 0;
+#if SHREK_APP
+    if (!headless)
+    {
+        bozo::app::Identity id;
+        id.title = "Shrek SuperSlam";
+        id.folder = "ShrekSuperSlam_Recomp"; // %APPDATA%\ShrekSuperSlam_Recomp: input.ini, video.ini, logs
+        id.bootElf = "SLUS_211.97";
+        bozo::app::setIdentity(id);
+        bozo::app::startLogging();
+        bozo::app::video::loadAtStartup(1280, 960);
+        if (fullscreen)
+            bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;
+        shrek::display::start();
+        // The PC's keyboard and gamepads as the controllers (input.ini), unless a pad script plays player 1.
+        bozo::app::DevicePad pad;
+        if (opt.padScript.empty())
+            host.libraries().pad.input = &pad;
+        bozo::app::AudioDevice audio{bozo::app::AudioOptions{}};
+        if (!audio.open())
+            std::fprintf(stderr, "shrek-recomp: no sound device: running without sound\n");
+        host.onAudio = [&audio](uint64_t, const int16_t *samples, size_t count) { audio.push(samples, count); };
+        bozo::app::WindowOptions w;
+        w.title = id.title;
+        w.videoSettings = true; // video.ini (F2's Video tab) and --fullscreen over it
+        w.stats = env("SHREK_WINDOW_STATS") == "1";
+        // SHREK_CAPTURE=300,900: the picture saved as a PNG after those game frames (SHREK_CAPTURE_DIR, else the current
+        // folder); SHREK_HIDDEN=1: no window shown, the renderer's picture captured (checks). Captures are pictures of
+        // the game: keep them out of the repository.
+        for (std::string list = env("SHREK_CAPTURE"); !list.empty();)
+        {
+            const size_t comma = list.find(',');
+            w.captureFrames.push_back(std::strtoull(list.substr(0, comma).c_str(), nullptr, 0));
+            list = comma == std::string::npos ? std::string() : list.substr(comma + 1);
+        }
+        w.captureDir = env("SHREK_CAPTURE_DIR");
+        w.hidden = w.captureScene = env("SHREK_HIDDEN") == "1";
+        bozo::app::Game game;
+        game.run = [&] {
+            frames = host.run();
+            return 0;
+        };
+        game.stop = [&host] { host.requestStop(); };
+        game.framesEnded = [&host] { return host.framesEnded(); };
+        if (bozo::app::runWindow(w, game, &pad) == 3)
+        {
+            std::fprintf(stderr, "shrek-recomp: the window could not be opened (OpenGL 3.3 needed); --headless runs without\n");
+            return 1;
+        }
+        host.libraries().pad.input = nullptr;
+        audio.close();
+    }
+    else
+#endif
+        frames = host.run();
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const bozo::host::FreeStats &s = host.stats();
     if (statsReport)

@@ -113,9 +113,16 @@ add_library(shrek_iop OBJECT ${sdrdrv_sources}) # OBJECT: the module's static Re
 target_link_libraries(shrek_iop PUBLIC bozo_libs)
 target_compile_options(shrek_iop PRIVATE -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
 
-add_executable(shrek-recomp src/main.cpp src/port.cpp src/crash.cpp src/gs.cpp src/vu1.cpp src/sound.cpp)
+add_executable(shrek-recomp src/main.cpp src/port.cpp src/crash.cpp src/gs.cpp src/vu1.cpp src/sound.cpp src/display.cpp)
 target_link_libraries(shrek-recomp PRIVATE shrek_generated shrek_iop bozo_host)
 target_compile_definitions(shrek-recomp PRIVATE SHREK_SDRDRV_BASE=${SHREK_SDRDRV_BASE})
+# SHREK_APP: the window, the PC's controllers and the sound output (BozoEngine's SDL3 layer, downloaded at configure).
+if(SHREK_APP)
+  target_link_libraries(shrek-recomp PRIVATE bozo_app)
+  target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=1)
+else()
+  target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=0)
+endif()
 target_compile_definitions(shrek-recomp PRIVATE SHREK_DEFAULT_DISC_DIR="${SHREK_DISC_DIR}" SHREK_SYMBOL_MAP="${SHREK_SYMBOLS}"
   SHREK_VU1_COMPILED=0) # VU1 programs interpreted (src/vu1.cpp); no translated microcode yet
 if(WIN32)

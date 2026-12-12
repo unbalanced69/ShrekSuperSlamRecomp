@@ -11,6 +11,8 @@
 #pragma once
 
 #include <cstdint>
+
+struct R5900Context;
 #include <string>
 
 namespace shrek::vu1
@@ -21,6 +23,9 @@ namespace shrek::vu1
     uint32_t codes(const uint8_t *data, uint32_t bytes, bool &interrupted);
     // The last MARK VIFcode's immediate: VIF1_MARK.
     uint32_t mark();
+    // A VU0 microprogram (VCALLMS / VCALLMSR) run by the same interpreter: VU0's registers from and back to the EE's
+    // COP2 state in ctx, its 4 KB data memory (`data`, updated) and code memory (`code`), from byte address pcBytes.
+    void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes);
 
     // SHREK_VU_DUMP=folder: VU1's memories saved once, with the running program, when something odd is drawn.
     void dump(const char *why);

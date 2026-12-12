@@ -50,7 +50,7 @@ fi
 echo "setup: building with $SHREK_CXX, $JOBS jobs"
 
 # The window (SHREK_APP=0: headless only). Its SDL3 is C: the C compiler beside the C++ one (clang++ -> clang, g++ -> gcc).
-app=${SHREK_APP:-0}
+app=${SHREK_APP:-1}
 case "$SHREK_CXX" in
   *clang++*) cc=${SHREK_CXX%clang++*}clang${SHREK_CXX##*clang++} ;;
   *g++*) cc=${SHREK_CXX%g++*}gcc${SHREK_CXX##*g++} ;;

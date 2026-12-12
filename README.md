@@ -6,8 +6,9 @@ not an emulator. **No game data is in this repository**: you build it from your 
 
 ## Status
 
-Early bring-up, headless only. The game boots through its intro movie and NGL's render loop (VIF1, VU1 and the GS
-packets run natively, nothing is drawn yet). Sound drivers start but nothing plays out. See "Known gaps".
+Early bring-up. In a window the intro movies play and the front end's menus draw (VIF1, VU0/VU1 microcode and the GS
+packets translated natively); NGL's off-screen effects are not rendered yet, so menu backgrounds show garbage. Sound
+drivers start but nothing plays out yet. See "Known gaps".
 
 ## Requirements (Windows)
 
@@ -27,13 +28,15 @@ SHREK_FFMPEG_ROOT=/path/to/ffmpeg JOBS=8 scripts/setup.sh "/path/to/DreamWorks S
 `setup.sh` builds the recompiler, extracts `SLUS_211.97` and the IOP modules into `disc/`, checks their SHA-1 against
 the known release (`SHREK_SKIP_VERIFY=1` for another revision; expect breakage), recompiles the executable into
 `build/generated/` and builds `build/shrek-recomp`. A 2048-byte `.iso` is read where it is (recorded in `disc/disc.txt`).
-`JOBS` caps parallel compiles (default: one per 4 GB of RAM; the generated C++ is ~76 MB).
+`JOBS` caps parallel compiles (default: one per 4 GB of RAM; the generated C++ is ~76 MB). The window build fetches
+BozoEngine's pinned SDL3 and Dear ImGui at configure time; `SHREK_APP=0` builds a headless-only launcher.
 
 ## Run
 
 ```sh
-./shrek.sh --frames 600          # headless, 600 frames, then a report
-SHREK_STATS=1 ./shrek.sh --frames 600
+./shrek.sh                                  # in a window (Esc quits, F11 / Alt+Enter fullscreen)
+./shrek.sh --headless --frames 600          # no window, as fast as it runs, then a report
+SHREK_STATS=1 ./shrek.sh --headless --frames 600
 ```
 
 | Option / variable | Meaning |
@@ -44,11 +47,17 @@ SHREK_STATS=1 ./shrek.sh --frames 600
 | `--pad-script` / `SHREK_PAD_SCRIPT` | scripted controller input (BozoEngine pad script) |
 | `--card-dir` / `SHREK_CARD_DIR` | memory card folder |
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
+| `--headless` / `SHREK_HEADLESS=1` | no window, no sound output, no input but a pad script |
+| `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
+| `SHREK_CAPTURE=300,900`, `SHREK_CAPTURE_DIR` | save the picture as a PNG after those frames (keep captures out of the repo) |
+| `SHREK_HIDDEN=1` | with captures: render without showing the window (checks) |
+| `SHREK_WINDOW_STATS=1` | frame rate and frame times every 2 s |
 | `SHREK_STATS=1` | report threads, I/O sites and library calls at the end |
 | `SHREK_PROFILE_IO=1` | count I/O accesses per site (with `SHREK_STATS`) |
 | `SHREK_GS=0` | skip the VIF1/VU1/GS model (debugging only: NGL then times out on VIF1) |
 | `SHREK_GS_STATS=1` | report VIF1 interrupts, VU1 programs, GS packets and primitives at the end |
-| `SHREK_GS_DMA=N`, `SHREK_GS_TRACE=N`, `SHREK_GS_TRACE_AT=frame` | trace N DMA tags / GS writes from a frame |
+| `SHREK_GS_DMA=N`, `SHREK_GS_TRACE=N`, `SHREK_GS_UPLOADS=N`, `SHREK_GS_TRACE_AT=frame` | trace N DMA tags / primitives / image uploads from a frame (in a window) |
+| `SHREK_GS_DUMP=folder` | write the first 200 textures decoded (from `SHREK_GS_TRACE_AT`) as PNGs |
 | `SHREK_IPU_DUMP=file` | write the movie data the game sends to the IPU (compare it with the disc's `.M2V`) |
 
 ## How it fits together
@@ -57,15 +66,19 @@ SHREK_STATS=1 ./shrek.sh --frames 600
 - `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
   Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
 - `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
-- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU1 interpreter and the GS translator, taken
+- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU interpreter (VU1, and NGL's VU0 programs)
+  and the GS translator, taken
   from the Kung Fu Fighting port (MIT, see `THIRD_PARTY.md`).
+- `src/display.cpp` — the window's frame: the GS translator's picture published, the game held to 60 frames a second.
 - `src/sound.cpp` — the disc's SDRDRV.IRX, translated to C++ at build time, on BozoEngine's native libsd.
 - Generated code is never edited or committed: fixes go into the symbol map, the port, or the engine.
 
 ## Known gaps
 
-- No window, rendering, audio output or controller input yet.
-- Movies decode (FFmpeg) but are not shown.
+- NGL's render targets (off-screen buffers it draws into, then samples: menu backgrounds, likely glow/blur) are drawn
+  into the main picture and read back as garbage.
+- No audio output yet; controller input in the window is untested; the memory card is untested.
+- VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
 
 ## Contributing
 

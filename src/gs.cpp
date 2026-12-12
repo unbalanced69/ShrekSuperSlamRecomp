@@ -298,7 +298,8 @@ namespace shrek::gs
 
             std::unordered_map<uint64_t, CachedTexture> textures;
             uint64_t frameSerial = 0;
-            std::map<uint32_t, uint64_t> drawnFbps; // primitives drawn into each frame buffer (FBP)
+            std::map<uint32_t, uint64_t> drawnFbps; // primitives drawn into each frame buffer (FBP) this frame
+            std::map<uint32_t, uint64_t> lastFbps;  // and in the frame before
 
             // The frame being built.
             bool frameBegun = false;
@@ -467,10 +468,12 @@ namespace shrek::gs
             cached.lastUsed = g->frameSerial;
             if (g->stats)
                 ++g->counts.texPsm[psm];
-            // SHREK_GS_DUMP=folder: each texture decoded, as a PNG (alpha doubled to bytes), the first 200.
+            // SHREK_GS_DUMP=folder: each texture decoded, as a PNG (alpha doubled to bytes), the first 200 (from frame
+            // SHREK_GS_TRACE_AT).
             static const char *dump = std::getenv("SHREK_GS_DUMP");
+            static const uint64_t dumpAt = [] { const char *t = std::getenv("SHREK_GS_TRACE_AT"); return t ? std::strtoull(t, nullptr, 10) : 0ull; }();
             static int dumped = 0;
-            if (dump && *dump && dumped < 200)
+            if (dump && *dump && dumped < 200 && g->frameSerial >= dumpAt)
             {
                 std::vector<uint8_t> px(t->rgba.size() * 4);
                 for (size_t i = 0; i < t->rgba.size(); ++i)
@@ -528,8 +531,12 @@ namespace shrek::gs
             render::Screen screen;
             screen.originX = static_cast<float>(bitsOf(c.xyoffset, 0, 16)) / 16.0f;
             screen.originY = static_cast<float>(bitsOf(c.xyoffset, 32, 16)) / 16.0f;
-            screen.width = 640.0f;
-            screen.height = 448.0f;
+            // The frame's size: its buffer's width (FRAME.FBW, in 64 pixels) and the scissor's height. NGL draws into
+            // 512 x 448 buffers (FBW 8; the display stretches them to the screen); KFF's are 640 wide.
+            const uint32_t fbw = static_cast<uint32_t>(bitsOf(c.frame, 16, 6)) * 64u;
+            const uint32_t scissorHeight = static_cast<uint32_t>(bitsOf(c.scissor, 48, 11)) + 1u;
+            screen.width = fbw >= 256 && fbw <= 1024 ? static_cast<float>(fbw) : 640.0f;
+            screen.height = scissorHeight >= 200 && scissorHeight <= 512 ? static_cast<float>(scissorHeight) : 448.0f;
             const uint32_t zpsm = static_cast<uint32_t>(bitsOf(c.zbuf, 24, 4));
             screen.depthMax = zpsm == 0 ? 4294967295.0f : zpsm == 1 ? 16777215.0f : 65535.0f;
             g->screen = screen;
@@ -642,9 +649,12 @@ namespace shrek::gs
             // whole screen (the sky is a band). The renderer's previous presentation stands in for the GS's memory.
             const uint32_t tbp = static_cast<uint32_t>(bitsOf(c.tex0, 0, 14));
             bool previousFrame = false;
+            // Drawn into this frame or the one before: NGL clears every buffer once at start-up, and its movie texture
+            // (TBP 0x2a00) lies where an off-screen buffer (FBP 0x150) was cleared then, uploaded since.
             if (tme && (tbp & 31u) == 0 && tbp / 32u != fbp)
-                if (const auto it = g->drawnFbps.find(tbp / 32u); it != g->drawnFbps.end() && it->second >= 64)
-                    previousFrame = true;
+                for (const auto *drawn : {&g->drawnFbps, &g->lastFbps})
+                    if (const auto it = drawn->find(tbp / 32u); it != drawn->end() && it->second >= 64)
+                        previousFrame = true;
             if (previousFrame)
             {
                 m.textured = true;
@@ -689,14 +699,18 @@ namespace shrek::gs
                 m.textured = false;
                 m.directColour = true; // untextured colour is the GS's bytes (0xFF white), not 0x80-unit modulation
             }
-            m.frameWidth = 640;
-            m.frameHeight = 448;
+            m.frameWidth = static_cast<uint32_t>(g->screen.width);
+            m.frameHeight = static_cast<uint32_t>(g->screen.height);
 
-            // The vertices: GS primitive coordinates (over 16) and Z; colour flat from the last vertex unless IIP.
+            // The vertices: GS primitive coordinates (over 16) and Z; colour flat from the last vertex unless IIP. Each
+            // primitive is placed by its own context's XYOFFSET, mapped to the frame's: NGL clears with offset 0 and
+            // draws with (1792, 1824) in the same frame (the frame takes its origin from its first primitive).
+            const float shiftX = g->screen.originX - static_cast<float>(bitsOf(c.xyoffset, 0, 16)) / 16.0f;
+            const float shiftY = g->screen.originY - static_cast<float>(bitsOf(c.xyoffset, 32, 16)) / 16.0f;
             auto out = [&](const VertexIn &in, const VertexIn &colourFrom) {
                 render::Vertex o;
-                o.x = static_cast<float>(in.x) / 16.0f;
-                o.y = static_cast<float>(in.y) / 16.0f;
+                o.x = static_cast<float>(in.x) / 16.0f + shiftX;
+                o.y = static_cast<float>(in.y) / 16.0f + shiftY;
                 // The GS clamps Z to the Z buffer format's largest value (Z16: 65535; KFF's near vertices reach 2^24).
                 const uint32_t zpsm = static_cast<uint32_t>(bitsOf(c.zbuf, 24, 4));
                 const uint32_t zMax = zpsm == 0 ? 0xFFFFFFFFu : zpsm == 1 ? 0xFFFFFFu : 0xFFFFu;
@@ -852,8 +866,10 @@ namespace shrek::gs
         {
             const uint32_t dir = static_cast<uint32_t>(bitsOf(g->trxdir, 0, 2));
             g->pendingBytes.clear();
+            // SHREK_GS_UPLOADS=N (with SHREK_GS_TRACE_AT=frame): N image transfers printed.
             static int uploadTrace = [] { const char *t = std::getenv("SHREK_GS_UPLOADS"); return t ? std::atoi(t) : 0; }();
-            if (uploadTrace > 0)
+            static const uint64_t uploadAt = [] { const char *t = std::getenv("SHREK_GS_TRACE_AT"); return t ? std::strtoull(t, nullptr, 10) : 0ull; }();
+            if (uploadTrace > 0 && g->frameSerial >= uploadAt)
             {
                 --uploadTrace;
                 std::fprintf(stderr, "[shrek:gs] transfer dir %u %s dbp 0x%x dbw %u dpsm 0x%x at (%u,%u) size %ux%u\n", dir,
@@ -1505,6 +1521,8 @@ namespace shrek::gs
             return;
         ++g->frameSerial;
         flushBatch();
+        g->lastFbps = std::move(g->drawnFbps);
+        g->drawnFbps.clear();
         if (g->frameBegun)
         {
             render::Renderer &r = render::Renderer::instance();
