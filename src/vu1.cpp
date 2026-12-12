@@ -198,6 +198,7 @@ namespace shrek::vu1
         std::array<Step, 4096> g_steps{};
         uint32_t g_stepAt = 0;
         const bool g_stepTrace = std::getenv("SHREK_VU_DUMP") != nullptr;
+        uint64_t g_kickNanos = 0; // time in the GS translator from XGKICKs (part of the programs' time; the stats report)
         // SHREK_VU_STALLS=0: no pair waits for the registers it reads (Unit::cycle); flags are then seen 4 pairs late.
         const bool g_stalls = [] { const char *e = std::getenv("SHREK_VU_STALLS"); return !(e && e[0] == '0'); }();
         Vec &memVec(uint32_t qw) { return *reinterpret_cast<Vec *>((*g_unit).mem + 16 * (qw & Unit::qwMask)); }
@@ -773,9 +774,13 @@ namespace shrek::vu1
                 case 0x64: { Vec r; for (float &f : r.f) f = v.p; setVf(it, r); return -1; } // MFP
                 case 0x68: case 0x69: return -1; // XTOP, XITOP: the loop reads the double buffer for them
                 case 0x6C: // XGKICK: the GS packets at vi(is) of the data memory (PATH1)
+                {
                     ++v.kicks;
+                    const auto t0 = std::chrono::steady_clock::now();
                     shrek::gs::path1(v.mem, vi(is));
+                    g_kickNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
                     return -1;
+                }
                 case 0x70: { const Vec &s = v.vf[is]; v.p = s.f[0] * s.f[0] + s.f[1] * s.f[1] + s.f[2] * s.f[2]; return -1; } // ESADD
                 case 0x71: { const Vec &s = v.vf[is]; const float d = s.f[0] * s.f[0] + s.f[1] * s.f[1] + s.f[2] * s.f[2]; v.p = d ? 1.0f / d : kFloatMax; return -1; }
                 case 0x72: { const Vec &s = v.vf[is]; v.p = std::sqrt(s.f[0] * s.f[0] + s.f[1] * s.f[1] + s.f[2] * s.f[2]); return -1; }
@@ -1035,7 +1040,7 @@ namespace shrek::vu1
     L_##PC:                                                                                                            \
     {                                                                                                                  \
         static constexpr Decoded d = decodePair(LO, UP, PC);                                                           \
-        switch (pairStep<false>(d, LO, UP, PC, r))                                                                            \
+        switch (pairStep<true>(d, LO, UP, PC, r))                                                                      \
         {                                                                                                              \
         case kSequential: break;                                                                                       \
         case kEnded: rOut = r; return true;                                                                            \
@@ -1046,6 +1051,7 @@ namespace shrek::vu1
 #undef SHREK_VU1_PAIR
         std::array<bool (*)(Run &), 2048> g_compiledAt{};
         bool g_compiledStale = true;
+        uint64_t g_translatedPairs = 0; // VU1 pairs run in the generated code (SHREK_GS_STATS)
         const bool g_compiledOn = [] { const char *e = std::getenv("SHREK_VU_COMPILED"); return !(e && e[0] == '0'); }();
         void refreshCompiled()
         {
@@ -1053,14 +1059,8 @@ namespace shrek::vu1
             g_compiledAt.fill(nullptr);
             if (!g_compiledOn || g_stepTrace)
                 return;
-            // The generated code keeps no MAC / status flags: only while nothing in the code memory reads them (FSAND,
-            // FSEQ, FSOR, FSSET, FMEQ, FMAND, FMOR; a lower word under an upper's I bit is data, not an instruction).
-            for (uint32_t k = 0; k < 2048; ++k)
-            {
-                const uint32_t lo = (*g_unit).micro[k * 2], up = (*g_unit).micro[k * 2 + 1];
-                if (!((up >> 31) & 1u) && !(lo >> 31) && (lo >> 25) >= 0x14 && (lo >> 25) <= 0x1B && (lo >> 25) != 0x19)
-                    return;
-            }
+            // The generated pairs keep the MAC / status / clip flags and the pipeline's timing as the interpreter does
+            // (pairStep<true>): NGL's programs read them (FSAND, FMAND, FC*).
             for (const CompiledBlock &b : kCompiledBlocks)
                 if (std::memcmp(&(*g_unit).micro[b.addr * 2], b.words, b.pairs * 8) == 0)
                     for (uint32_t k = 0; k < b.pairs; ++k)
@@ -1073,8 +1073,9 @@ namespace shrek::vu1
         {
             Unit &v = (*g_unit);
 #if SHREK_VU1_COMPILED
-            if (g_compiledStale)
+            if (g_compiledStale && g_unit == &g_vu1)
                 refreshCompiled();
+            const bool compiled = g_unit == &g_vu1; // VU0's programs are interpreted: the table is VU1's code memory
 #endif
             Run r;
             r.pc = pc;
@@ -1086,9 +1087,12 @@ namespace shrek::vu1
             while (r.steps < kRunawayPairs)
             {
 #if SHREK_VU1_COMPILED
-                if (bool (*run)(Run &) = g_compiledAt[(r.pc >> 3) & 2047u])
+                if (bool (*run)(Run &) = compiled ? g_compiledAt[(r.pc >> 3) & 2047u] : nullptr)
                 {
-                    if (run(r))
+                    const uint64_t before = r.pairs;
+                    const bool ended = run(r);
+                    g_translatedPairs += r.pairs - before;
+                    if (ended)
                         return;
                     continue;
                 }
@@ -1114,6 +1118,7 @@ namespace shrek::vu1
         }
 
         uint64_t g_vuNanos = 0; // time spent running programs (the stats report)
+        uint64_t g_stateHash = std::getenv("SHREK_VU_HASH") ? 1469598103934665603ull : 0;
         void startProgram(uint32_t pcBytes)
         {
             g_programStart = pcBytes & Unit::pcMask;
@@ -1126,6 +1131,16 @@ namespace shrek::vu1
             (*g_unit).vi[0] = 0;
             const auto t0 = std::chrono::steady_clock::now();
             interpret(pcBytes & Unit::pcMask);
+            if (g_stateHash) // SHREK_VU_HASH=1: the registers after every program, hashed (translated vs interpreted)
+            {
+                const Unit &u = *g_unit;
+                const auto *b = reinterpret_cast<const uint8_t *>(u.vf);
+                for (size_t k = 0; k < sizeof(u.vf); ++k)
+                    g_stateHash = (g_stateHash ^ b[k]) * 1099511628211ull;
+                for (uint16_t x : u.vi)
+                    g_stateHash = (g_stateHash ^ x) * 1099511628211ull;
+                g_stateHash = (g_stateHash ^ u.clip ^ (uint64_t(u.mac) << 32)) * 1099511628211ull;
+            }
             g_vuNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         }
 
@@ -1494,9 +1509,20 @@ namespace shrek::vu1
                       (unsigned long long)(*g_unit).programs, (unsigned long long)(*g_unit).pairs, (unsigned long long)(*g_unit).kicks,
                       (unsigned long long)(*g_unit).refused, (unsigned long long)(*g_unit).unfinished);
         std::string out = line;
-        std::snprintf(line, sizeof(line), "[shrek:vu1] time running programs %.2f s (%.1f ns a pair)\n", g_vuNanos / 1e9,
-                      (*g_unit).pairs ? double(g_vuNanos) / double((*g_unit).pairs) : 0.0);
+        std::snprintf(line, sizeof(line), "[shrek:vu1] time running programs %.2f s (%.2f s of it translating their GS packets; %.1f ns a pair without)\n",
+                      g_vuNanos / 1e9, g_kickNanos / 1e9,
+                      (*g_unit).pairs ? double(g_vuNanos - g_kickNanos) / double((*g_unit).pairs) : 0.0);
         out += line;
+        if (g_stateHash)
+        {
+            std::snprintf(line, sizeof(line), "[shrek:vu1] state hash %016llx\n", (unsigned long long)g_stateHash);
+            out += line;
+        }
+#if SHREK_VU1_COMPILED
+        std::snprintf(line, sizeof(line), "[shrek:vu1] pairs run translated %llu (%.1f%%)\n", (unsigned long long)g_translatedPairs,
+                      (*g_unit).pairs ? 100.0 * double(g_translatedPairs) / double((*g_unit).pairs) : 0.0);
+        out += line;
+#endif
         out += "[shrek:vu1] flag ops (10 FCEQ 11 FCSET 12 FCAND 13 FCOR 14-17 FS 18/1a/1b FM 1c FCGET 2f CLIP):";
         for (uint32_t k = 0; k < (*g_unit).flagOps.size(); ++k)
             if ((*g_unit).flagOps[k])

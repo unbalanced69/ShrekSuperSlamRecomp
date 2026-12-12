@@ -123,8 +123,21 @@ if(SHREK_APP)
 else()
   target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=0)
 endif()
-target_compile_definitions(shrek-recomp PRIVATE SHREK_DEFAULT_DISC_DIR="${SHREK_DISC_DIR}" SHREK_SYMBOL_MAP="${SHREK_SYMBOLS}"
-  SHREK_VU1_COMPILED=0) # VU1 programs interpreted (src/vu1.cpp); no translated microcode yet
+target_compile_definitions(shrek-recomp PRIVATE SHREK_DEFAULT_DISC_DIR="${SHREK_DISC_DIR}" SHREK_SYMBOL_MAP="${SHREK_SYMBOLS}")
+# ---- NGL's VU1 microcode, translated to C++ (scripts/vu1gen.py, port/vu1_programs.txt) ------------------------------
+# Read from the executable setup extracted; src/vu1.cpp interprets whatever the list does not hold.
+set(vu1_inc "${gen}/vu1/vu1_programs.inc")
+add_custom_command(
+  OUTPUT "${vu1_inc}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${gen}/vu1"
+  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vu1gen.py" "${SHREK_ELF}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/port/vu1_programs.txt" "${vu1_inc}"
+  DEPENDS "${SHREK_ELF}" "${CMAKE_CURRENT_SOURCE_DIR}/port/vu1_programs.txt" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vu1gen.py"
+  COMMENT "Translating the VU1 microcode"
+  VERBATIM)
+set_source_files_properties(src/vu1.cpp PROPERTIES OBJECT_DEPENDS "${vu1_inc}")
+target_include_directories(shrek-recomp PRIVATE "${gen}/vu1")
+target_compile_definitions(shrek-recomp PRIVATE SHREK_VU1_COMPILED=1)
 if(WIN32)
   target_compile_definitions(shrek-recomp PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
   target_link_libraries(shrek-recomp PRIVATE dbghelp)

@@ -1,0 +1,29 @@
+# NGL's VU1 microcode, translated to C++ at build time (scripts/vu1gen.py -> generated/vu1/vu1_programs.inc).
+# Each line: where the game uploads it (MPG address, in pairs), how many pairs, the offset in the game's executable
+# (SLUS_211.97), and the FNV-1a 64 of those bytes (the build stops if your disc's differ). The bytes come from your own
+# disc at build time; only their places are listed here. Found with SHREK_VU_MPGLOG=<file> (every distinct upload),
+# through the front end and a Melee match (work/pad-melee.txt). The 24-pair piece at 0x100 is also at 0x3a8000 and
+# 0x3a8cf0 (the same bytes).
+0x000 256 0x3a6ab8 1d636bb6c4a7648c
+0x100 24  0x3a72c0 d792174005689aff
+0x000 256 0x3a7388 224bf3cecaef98ac
+0x100 166 0x3a7b90 32952c59cb9b6862
+0x000 256 0x3a8f58 9c11ef00b9cad344
+0x100 256 0x3a9760 376150779f3a3728
+0x200 127 0x3a9f68 ee9bea6929e73fab
+0x000 256 0x3aa368 3e270983dc2b0f82
+0x100 256 0x3aab70 aac4b9aee0dd158b
+0x200 256 0x3ab378 e64bc72e54403416
+0x300 256 0x3abb80 ea22d591b50a8c49
+0x400 256 0x3ac388 299cfc7daa583316
+0x500 64  0x3acb90 452c750c4ee775e8
+0x000 256 0x3afc38 273d582150f18c1d
+0x100 256 0x3b0440 1d2f40a6786cf8b4
+0x200 256 0x3b0c48 f212d1f209b2307c
+0x300 160 0x3b1450 f046fe3496b0e957
+0x000 256 0x3b1958 83c85acd07768282
+0x100 256 0x3b2160 7d8c646271b3cfcf
+0x200 117 0x3b2968 f2a0ed4c87c86c8b
+0x55a 256 0x3b4f58 29a7156dc1fa2956
+0x65a 256 0x3b5760 a161db5896ba074e
+0x75a 165 0x3b5f68 34aa6ffb10809ddb
