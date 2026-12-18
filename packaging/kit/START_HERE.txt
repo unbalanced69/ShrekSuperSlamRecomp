@@ -1,0 +1,38 @@
+Shrek SuperSlam Recomp @VERSION@ - build kit for Windows 10/11 x64
+
+This kit contains NO game code and NO game data. It builds a native PC
+version of Shrek SuperSlam from YOUR OWN copy of the disc.
+
+You need
+  - Your Shrek SuperSlam (USA, SLUS-21197) disc image: .iso, or .cue + .bin.
+  - About 3 GB of free disk space, and an internet connection the first time.
+  - Git for Windows, Python 3 and Visual Studio 2022 Build Tools with
+    "C++ Clang tools for Windows". Setup checks for them and offers to
+    install what is missing.
+
+Build (once)
+  1. Unzip this folder somewhere plain, for example C:\Games\ShrekSuperSlam
+     (not OneDrive or Program Files).
+  2. Double-click Setup.cmd.
+  3. Choose your disc image when asked. Setup gets FFmpeg for the movies if
+     you don't have it, checks the disc, recompiles the game from it and
+     builds it. The first build takes a while.
+  4. Say yes to the Start menu and desktop shortcuts.
+
+Play
+  Use the "Shrek SuperSlam" shortcut, or build\shrek-recomp.exe in this
+  folder. The launcher opens first: controls, display, memory cards, Mods
+  (widescreen, texture packs, Unlock Everything) and Netplay.
+  Saves and settings are kept in %APPDATA%\ShrekSuperSlam_Recomp, so they
+  stay when you update. The build folder holds code made from your disc:
+  keep it for yourself.
+
+RecompLauncher
+  RecompLauncher (recomplauncher.com) can install, build and start this
+  game for you instead: add it there.
+
+Updating
+  Unzip a newer kit into a new folder and run Setup.cmd again. Your saves
+  and settings are not in the kit folder, so nothing needs copying.
+
+More: README.md, or https://github.com/unbalanced69/ShrekSuperSlamRecomp

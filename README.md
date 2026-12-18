@@ -204,7 +204,7 @@ needs the same tools as above; it says which one is missing. Everything it write
 
 After an update it builds again only when the sources or the disc changed. Play starts `ShrekSuperSlam.cmd`, which
 runs that build (or `build\shrek-recomp.exe` outside the launcher). The port has no self-updater. The release zip
-(`scripts/package-release.sh v0.1.0`) holds only committed sources: no game data and no code made from the disc.
+(see "Releases") holds only committed sources: no game data and no code made from the disc.
 
 ### In the window
 
@@ -223,6 +223,22 @@ Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launche
 folders, `mc0` and `mc1` (Card 1 and Card 2) and `cards/<name>` (one file per card file), the bindings in `input.ini`
 (which gamepad plays which player: `[player1] gamepad = 1`), the video settings in `video.ini`.
 
+## Releases
+
+A release is a **build kit**: this repository and BozoEngine's sources, `Setup.cmd` and `START_HERE.txt`, with no game
+code or data (`scripts/package_kit.py` refuses anything that looks like it). Players build it from their own disc.
+
+1. Put the new version in `VERSION` (for example `0.2.0`; `0.2.0-beta1` for a test build) and what changed under
+   "In @VERSION@" in `packaging/kit/RELEASE_NOTES.md`. Commit and push.
+2. Tag that commit and push the tag: `git tag v0.2.0` then `git push origin v0.2.0`.
+3. GitHub Actions (`.github/workflows/release.yml`) builds `ShrekSuperSlam-Recomp-v0.2.0-Windows-x64.zip` and publishes
+   a GitHub Release with it. A tag with a `-` becomes a pre-release, which RecompLauncher treats as a beta. RecompLauncher
+   finds releases through `"repo"` in `recomplauncher.json` and picks the zip by "Windows-x64" in its name.
+
+`scripts/package-release.sh` (or `python scripts/package_kit.py`) makes the same zip in `dist/` locally, to check it
+first; the Actions tab's "Run workflow" builds it on GitHub without publishing. Releases that only change documents
+need no tag.
+
 ## Repository layout
 
 | Path | What |
@@ -235,7 +251,8 @@ folders, `mc0` and `mc1` (Card 1 and Card 2) and `cards/<name>` (one file per ca
 | `port/vu1_programs.txt` | where NGL's VU1 microcode is in the executable (offset, size, checksum): no code, only places; pieces not listed are interpreted |
 | `Setup.cmd` | the double-click setup (`scripts/setup-windows.ps1`): tools, disc image, FFmpeg, build, shortcuts |
 | `scripts/setup.sh` | the one-command build; `disc.py` prepares the disc, `toolchain.sh` finds the compiler, `vu1gen.py` translates the VU1 microcode, `buildid.py` makes the version Netplay compares |
-| `recomplauncher.json`, `ShrekSuperSlam.cmd` | RecompLauncher support: the manifest and the start program (`--prepare` runs `scripts/recomplauncher-prepare.sh`); `scripts/package-release.sh` packs a release |
+| `recomplauncher.json`, `ShrekSuperSlam.cmd` | RecompLauncher support: the manifest and the start program (`--prepare` runs `scripts/recomplauncher-prepare.sh`) |
+| `VERSION`, `packaging/kit/`, `scripts/package_kit.py`, `.github/workflows/release.yml` | releases: the version, the kit's player files and notes, the kit's packer, and the workflow that publishes a tagged release |
 | `scripts/hooks/` | the pre-commit hook that refuses game data (installed by `setup.sh`) |
 | `AGENTS.md` | how to work on this repository (for people and AI coding agents): the rules, the build, where things are |
 

@@ -1,0 +1,53 @@
+# Publishes the Windows build kit (no game code: players build from their own disc). See README "Releases" and
+# scripts/package_kit.py.
+#
+#   Push a tag v<VERSION> (the VERSION file)  -> build the kit and publish a GitHub Release with it
+#                                                 (a tag with a "-", such as v0.2.0-beta1, is a pre-release: RecompLauncher's betas)
+#   Run manually (Actions tab)               -> build the kit as a workflow artifact only, to check it
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  kit:
+    name: Windows build kit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out (with BozoEngine)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Package kit
+        id: pkg
+        run: |
+          python3 scripts/package_kit.py --out dist
+          echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShrekSuperSlam-Recomp-v${{ steps.pkg.outputs.version }}-Windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          sed "s/@VERSION@/${VERSION}/g" packaging/kit/RELEASE_NOTES.md > dist/notes.md
+          pre=""
+          case "${GITHUB_REF_NAME}" in *-*) pre="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" dist/*.zip \
+            --title "Shrek SuperSlam Recomp ${VERSION}" \
+            --notes-file dist/notes.md \
+            --verify-tag $pre

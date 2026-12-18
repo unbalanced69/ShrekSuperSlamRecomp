@@ -45,6 +45,8 @@ SCPS_*
 /recompdata/
 /.recomplauncher-tmp/
 /generated/
+# Release kits (scripts/package_kit.py)
+/dist/
 # FFmpeg as Setup.cmd downloads it (third-party binaries)
 /ffmpeg/
 /ffmpeg-download*
