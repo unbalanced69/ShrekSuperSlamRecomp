@@ -8,10 +8,19 @@ not an emulator. **No game data is in this repository**: you build it from your 
 
 ## Status
 
-Early bring-up. In a window the intro movies play and the front end's menus draw in full (VIF1, VU0/VU1 microcode and
-the GS packets translated natively; NGL's off-screen passes drawn on the GPU or into the GS memory). Sound plays: the
-disc's SDRDRV runs translated on BozoEngine's libsd and mixer. Matches play (checked with a scripted Melee match):
-the 3D arenas and characters draw at full speed on a fast PC. See "Known gaps".
+Playable, still a work in progress. As of 2026-12-18:
+
+- **Runs**: the intro movies, every front-end menu, Story mode with its cutscenes, Melee and the other match types, 3D
+  arenas and characters at a steady 60 frames a second on a fast PC. VIF1, VU0/VU1 microcode and the GS packets are
+  translated natively; the GS translation runs on a thread of its own, so heavy cutscene frames no longer stutter.
+- **Sound**: the disc's SDRDRV runs translated on BozoEngine's libsd and mixer: music, voices and effects.
+- **Saves**: memory cards in both slots (folders of files), chosen in the launcher; four players with a multitap.
+- **Launcher**: a PlayStation-style launcher (Home, Controls, Display, Memory cards, Disc check, Debug), a **Mods** page
+  (Unlock Everything, widescreen and ultrawide, texture packs and upscaling, anti-aliasing, monitor frame rate) and
+  **Netplay**: lobbies found on your network or VPN, rooms of up to four PCs with chat, kick and seat moves (below,
+  "Online play"). Also starts from [RecompLauncher](https://recomplauncher.com).
+- **Not done**: see "Known gaps". Online play is checked with up to four copies on one PC; reports from real matches
+  between PCs are welcome.
 
 ## Requirements (Windows)
 
@@ -61,7 +70,8 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `--card-dir` / `SHREK_CARD_DIR` | memory card folder (default: the launcher's two cards when playing, fresh cards in memory with a pad script) |
 | `SHREK_CARD1`, `SHREK_CARD2` | the folder of the card in that slot, or `none` for an empty slot |
 | `SHREK_PAD2_SCRIPT` ... `SHREK_PAD4_SCRIPT` | scripted input for players 2-4 (checks) |
-| `SHREK_NET=host`, `SHREK_NET=join:ADDRESS` | online play without the launcher; `SHREK_NET_DELAY=N` (the guest's) sets the input delay in frames, `SHREK_NET_BIND=ADDRESS` (the host's) listens there only |
+| `SHREK_NET=host`, `SHREK_NET=join:ADDRESS` | online play without the launcher; the host starts once `SHREK_NET_PLAYERS=N` (2-4) are in its room. `SHREK_NET_NAME`, `SHREK_NET_PASSWORD`, `SHREK_NET_LOBBY` (the lobby's name), `SHREK_NET_DELAY=N` (the host's: input delay in frames), `SHREK_NET_BIND=ADDRESS` (the host's: listens there only); checks of the room: `SHREK_NET_SAY=text`, `SHREK_NET_MOVE=from:to` |
+| `SHREK_LAUNCHER_NET=lobbies\|host\|join\|settings\|room\|join:ADDRESS` | the launcher opens Netplay on that view or dialog, or hosts / joins at once (with `SHREK_LAUNCHER_SHOT`, `SHREK_LAUNCHER_WAIT=frames`) |
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
 | `--headless` / `SHREK_HEADLESS=1` | no window, no sound output, no input but a pad script |
 | `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
@@ -90,20 +100,29 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 
 ## Online play
 
-Two PCs, one player each, over the internet or at home. Both run the game in step and send each other only the controller.
+Up to four PCs, one player each, over the internet or at home. Every PC runs the game in step and sends the others only its
+controller. In the launcher: **Netplay**, then **LAN / Direct IP** (the **Online Netplay** card, through a lobby server, is
+not there yet).
 
-1. Put both PCs on one VPN: [Tailscale](https://tailscale.com/download) (share your PC with your friend, or use one tailnet) or
-   [Radmin VPN](https://www.radmin-vpn.com/) (join the same network). In one house no VPN is needed.
-2. The host: launcher, Play online, Host game, and tells the other player the address shown beside the VPN's name.
-3. The guest: Play online, the address, Join game. Both games start. In the character select the guest presses START to join.
+1. Put everyone on one network: at home nothing is needed; over the internet one VPN, [Radmin VPN](https://www.radmin-vpn.com/)
+   (join the same network) or [Tailscale](https://tailscale.com/download) (share your PC with your friends, or one tailnet).
+2. The host: **Host Lobby**: its name, 2 to 4 players, the address shown to friends, the port, a password if wanted.
+3. The others: the lobby appears in the list by itself on a home network or Radmin VPN (with its players and latency):
+   **Join**. Over Tailscale, or for a lobby not listed: **Join Direct** with the host's address.
+4. In the room everyone sees the seats (P1 to P4, each one's latency) and can chat. The host can drag a player to another seat
+   or kick them (the boot), then presses **PLAY**; every game starts. In the character select each player presses START.
 
-- The host is player 1 and plays with their own memory cards. The guest is player 2 on a copy of them (`online/` in the user
-  folder, made new each time); the guest's own cards are not touched.
-- Both need the same version of this repository, built from their own disc: it is compared when they meet (`scripts/buildid.py`).
-- Port 21197, TCP and UDP. If Windows asks about the firewall on the host, allow the game (VPNs often count as public networks).
-- The controls answer a little later the longer the way: 2 frames at least, chosen from the ping. A PC too slow for the game slows
-  both. The Pause key does nothing online (the game's own START pause does).
-- If the other player leaves or the line drops for 10 seconds, the game says so and goes on alone.
+- Your name in rooms, the port lobbies are hosted on and the input delay are in **Network Settings** (or the name button at the
+  top right).
+- Everyone plays on a copy of the host's memory cards (`online/` in the user folder, made new each match); the guests' own
+  cards are not touched. The host's Unlock Everything counts for everyone, and online matches are 4:3.
+- Everyone needs the same version of this repository, built from their own disc: it is compared when joining
+  (`scripts/buildid.py`); a lobby of another version is listed as such.
+- The host's port (21197 unless changed), TCP and UDP, and UDP 21198 for the lobby list. If Windows asks about the firewall,
+  allow the game (VPNs often count as public networks).
+- The controls answer a little later the longer the way: 2 frames at least, chosen from the pings (a guest's input goes through
+  the host to the others). A PC too slow for the game slows everyone. The Pause key does nothing online.
+- If someone leaves or their line drops for 10 seconds, the others are told and the game goes on without them.
 
 ## Launcher
 
@@ -112,7 +131,7 @@ In a window the launcher comes first. **Home** shows whether your disc's files a
 - **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
   controllers connected now; Automatic gives player n the nth plugged in.
 - **Display**: window or full screen, resolution, render options (`video.ini`).
-- **Play online**: host or join a match with another PC (below, "Online play").
+- **Netplay**: lobbies on your network, a room of up to four PCs with chat (above, "Online play").
 - **Memory cards**: the card in each of the two slots, with its saves and free space, or no card; new cards by name. One
   card cannot be in both slots: choosing it in the other swaps them. The game loads and saves on slot 1. Kept in
   `launcher.ini`.
@@ -160,7 +179,9 @@ the video settings in `video.ini`.
 - `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), VIF0's microcode uploads, a VU
   interpreter (VU1, and NGL's and Havok's VU0 programs; pipeline stalls, flag, Q and P timing modelled by cycle) and the GS translator, taken
   from the Kung Fu Fighting port (the VU interpreter's origin is in `THIRD_PARTY.md`).
-- `src/launcher.cpp` — the launcher, adapted from the Kung Fu Fighting port's.
+- `src/launcher.cpp` — the launcher, adapted from the Kung Fu Fighting port's: its pages, the Mods page and Netplay.
+- `src/netplay.cpp` — online play: lobbies found by broadcast, the room (TCP), the match in lockstep (UDP, through the
+  host), checksums of the game's memory.
 - `scripts/vu1gen.py`, `port/vu1_programs.txt` — NGL's VU1 microcode, translated to C++ at build time from your copy
   of the executable (the list holds only places and checksums); pieces not listed are interpreted.
 - `src/display.cpp` — the window's frame: the GS translator's picture published, the game held to 60 frames a second.
@@ -173,6 +194,8 @@ the video settings in `video.ini`.
   (`SHREK_GS_STATS=1`).
 - Memory cards are folders of files, not raw `.mcd` card images (emulators cannot read them directly).
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
+- Widescreen: menus whose backdrop is a 3D plane sized for 4:3 keep black corners; online matches are always 4:3.
+- Netplay's "Online Netplay" (a lobby server, players anywhere without a VPN) is not built yet.
 
 ## Contributing
 

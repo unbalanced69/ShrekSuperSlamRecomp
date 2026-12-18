@@ -180,17 +180,53 @@ int main(int argc, char **argv)
                     cards[p] = shrek::launcher::cardFolders(c)[p];
         if (!netWish.empty())
         {
+            // SHREK_NET_NAME: the name shown in the room; SHREK_NET_PASSWORD; SHREK_NET_PLAYERS: the host starts the match
+            // once that many are in its room (2-4, default 2; 9: never, for checks of a room).
             shrek::net::Setup setup;
+            setup.name = env("SHREK_NET_NAME", netWish == "host" ? "Host" : "Guest");
             setup.cards = {cards[0].empty() ? "none" : cards[0], cards[1].empty() ? "none" : cards[1]};
             setup.folder = (bozo::app::userDirectory() / "online").string();
             setup.unlockAll = env("SHREK_UNLOCK_ALL") == "1" || c.unlockAll;
             setup.delay = static_cast<uint32_t>(std::strtoul(env("SHREK_NET_DELAY", "0").c_str(), nullptr, 0));
+            const int wanted = std::atoi(env("SHREK_NET_PLAYERS", "2").c_str());
+            const int players = wanted > shrek::net::kSeats ? 99 : std::clamp(wanted, 2, shrek::net::kSeats);
             if (netWish.rfind("join:", 0) == 0)
-                session.join(netWish.substr(5), setup);
+                session.join(netWish.substr(5), env("SHREK_NET_PASSWORD"), setup);
             else
-                session.host(setup);
-            while (session.phase() == shrek::net::Phase::Working)
+            {
+                shrek::net::LobbySetup lobby;
+                lobby.players = shrek::net::kSeats;
+                lobby.name = env("SHREK_NET_LOBBY");
+                lobby.password = env("SHREK_NET_PASSWORD");
+                session.host(setup, lobby);
+            }
+            // SHREK_NET_SAY: a line said in the room's chat once there; SHREK_NET_MOVE=from:to (seats 1-4): the host moves a
+            // player before starting (checks of the room).
+            std::string say = env("SHREK_NET_SAY");
+            int moveFrom = 0, moveTo = 0;
+            std::sscanf(env("SHREK_NET_MOVE").c_str(), "%d:%d", &moveFrom, &moveTo);
+            for (bool started = false;
+                 session.phase() == shrek::net::Phase::Working || session.phase() == shrek::net::Phase::InRoom;)
+            {
+                if (!say.empty() && session.phase() == shrek::net::Phase::InRoom && session.room().mySeat >= 0)
+                    session.chat(say), say.clear();
+                std::string why;
+                const shrek::net::Room room = session.room();
+                if (!started && room.seated() >= players && moveFrom > 0 && moveTo > 0 && moveFrom <= shrek::net::kSeats &&
+                    moveTo <= shrek::net::kSeats)
+                {
+                    if (room.seats[moveTo - 1].state == shrek::net::Seat::State::Open)
+                    {
+                        session.move(moveFrom - 1, moveTo - 1);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        continue;
+                    }
+                    moveFrom = moveTo = 0; // moved
+                }
+                if (!started && room.seated() >= players && session.canStart(why))
+                    session.start(), started = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
             if (session.phase() != shrek::net::Phase::Ready)
                 return 1;
         }

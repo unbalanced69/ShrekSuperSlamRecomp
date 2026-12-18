@@ -320,6 +320,18 @@ namespace shrek::launcher
                     c.captureDir = value;
                 else if (key == "online_address")
                     c.onlineAddress = value;
+                else if (key == "player_name")
+                    c.playerName = value.substr(0, 24);
+                else if (key == "lobby_name")
+                    c.lobbyName = value.substr(0, 64);
+                else if (key == "lobby_address")
+                    c.lobbyAddress = value;
+                else if (key == "lobby_players")
+                    c.lobbyPlayers = std::clamp(std::atoi(value.c_str()), 2, 4);
+                else if (key == "net_port" && std::atoi(value.c_str()) > 0 && std::atoi(value.c_str()) < 65536)
+                    c.netPort = std::atoi(value.c_str());
+                else if (key == "net_delay")
+                    c.netDelay = std::clamp(std::atoi(value.c_str()), 0, 12);
                 else if (key == "unlock_all")
                     c.unlockAll = value == "1";
                 else if (key == "aspect" && (value == "4:3" || aspectValue(value) > 0.0f))
@@ -339,6 +351,12 @@ namespace shrek::launcher
                 << "card1=" << c.cards[0] << "\n"
                 << "card2=" << c.cards[1] << "\n"
                 << "online_address=" << c.onlineAddress << "\n"
+                << "player_name=" << c.playerName << "\n"
+                << "lobby_name=" << c.lobbyName << "\n"
+                << "lobby_address=" << c.lobbyAddress << "\n"
+                << "lobby_players=" << c.lobbyPlayers << "\n"
+                << "net_port=" << c.netPort << "\n"
+                << "net_delay=" << c.netDelay << "\n"
                 << "game_output=" << (c.gameOutput ? 1 : 0) << "\n"
                 << "stats_report=" << (c.statsReport ? 1 : 0) << "\n"
                 << "window_stats=" << (c.windowStats ? 1 : 0) << "\n"
@@ -401,6 +419,10 @@ namespace shrek::launcher
             c[ImGuiCol_TableBorderStrong] = kBorder;
             c[ImGuiCol_TableBorderLight] = kBorder;
             c[ImGuiCol_NavCursor] = kAccent;
+            c[ImGuiCol_TitleBg] = ImVec4(0.16f, 0.29f, 0.50f, 1.0f); // the netplay dialogs' bar
+            c[ImGuiCol_TitleBgActive] = ImVec4(0.16f, 0.29f, 0.50f, 1.0f);
+            c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.55f, 0.58f, 0.64f, 0.45f);
+            s.WindowTitleAlign = ImVec2(0.0f, 0.5f);
         }
 
         // The PlayStation's four shapes, as psxrecomp's header has them.
@@ -463,6 +485,60 @@ namespace shrek::launcher
                        size.x - 32.0f * u);
             ImGui::PopID();
             return pressed;
+        }
+
+        // ---- Netplay ----------------------------------------------------------------------------------------------------
+        const ImVec4 kHeaderRow{0.20f, 0.205f, 0.22f, 1.0f};
+        const ImVec4 kRed{0.80f, 0.22f, 0.25f, 1.0f};
+        const ImVec4 kRedHover{0.88f, 0.30f, 0.32f, 1.0f};
+
+        // The name shown to the others: the one chosen, else the PC's user name.
+        std::string playerName(const Choices &c)
+        {
+            if (!c.playerName.empty())
+                return c.playerName;
+            for (const char *v : {"USERNAME", "USER"})
+                if (const char *name = std::getenv(v); name && *name)
+                    return std::string(name).substr(0, 24);
+            return "Player";
+        }
+
+        bool redButton(const char *label, ImVec2 size)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, kRed);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kRedHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kRedHover);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            const bool pressed = ImGui::Button(label, size);
+            ImGui::PopStyleColor(4);
+            return pressed;
+        }
+        bool accentButton(const char *label, ImVec2 size)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHover);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccentHover);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+            const bool pressed = ImGui::Button(label, size);
+            ImGui::PopStyleColor(4);
+            return pressed;
+        }
+
+        // A boot (the room's Kick) in the square at `at`.
+        void drawBoot(ImVec2 at, float w, ImU32 colour)
+        {
+            const ImVec2 p[] = {{at.x + w * 0.34f, at.y + w * 0.22f}, {at.x + w * 0.52f, at.y + w * 0.22f}, {at.x + w * 0.52f, at.y + w * 0.54f},
+                                {at.x + w * 0.74f, at.y + w * 0.60f}, {at.x + w * 0.76f, at.y + w * 0.76f}, {at.x + w * 0.30f, at.y + w * 0.76f},
+                                {at.x + w * 0.30f, at.y + w * 0.66f}, {at.x + w * 0.34f, at.y + w * 0.66f}};
+            ImGui::GetWindowDrawList()->AddPolyline(p, 8, colour, ImDrawFlags_Closed, 1.4f);
+        }
+
+        // Three short lines: a row that can be dragged.
+        void drawHandle(ImVec2 centre, float w, ImU32 colour)
+        {
+            ImDrawList *d = ImGui::GetWindowDrawList();
+            for (int i = -1; i <= 1; ++i)
+                d->AddLine(ImVec2(centre.x - w * 0.5f, centre.y + i * w * 0.28f), ImVec2(centre.x + w * 0.5f, centre.y + i * w * 0.28f), colour, 2.0f);
         }
 
         // ---- Mods: texture packs installed in the user folder's mods/ (each a folder of <identity>.png replacements) ----
@@ -621,7 +697,7 @@ namespace shrek::launcher
             {
             case Page::Controls: return "CONTROLS";
             case Page::Display: return "DISPLAY";
-            case Page::Online: return "PLAY ONLINE";
+            case Page::Online: return "NETPLAY";
             case Page::Cards: return "MEMORY CARDS";
             case Page::Disc: return "DISC CHECK";
             case Page::Debug: return "DEBUG OPTIONS";
@@ -731,17 +807,79 @@ namespace shrek::launcher
         std::string debugStatus, cardStatus;
         std::vector<Card> cards = readCards(choices);
         std::array<char, 25> newCard{};
-        // Online: this PC's addresses (looked at again every 2 s on the page: a VPN that connects), the host's typed in.
-        std::vector<net::Address> addresses = net::addresses();
-        uint64_t addressesAt = SDL_GetTicks();
-        std::array<char, 64> hostAddress{};
-        std::snprintf(hostAddress.data(), hostAddress.size(), "%s", choices.onlineAddress.c_str());
         std::string copied;
+        // Netplay: the view (the choice of how, then the lobbies; the room once in one), the lobbies heard of, the dialogs'
+        // fields, the chat being typed, and the page Back goes to (the room, from its Settings and Mods).
+        enum class NetView { Choose, Lobbies } netView = NetView::Choose;
+        net::Finder finder;
+        uint64_t foundAt = 0;
+        std::string wantPopup, joining;
+        std::array<char, 64> lobbyName{}, lobbyPassword{}, joinAddress{}, joinPort{}, joinPassword{}, nameField{}, portField{};
+        std::array<char, 201> chatField{};
+        int lobbyPlayers = 4, addressIndex = 0;
+        uint32_t chatSeen = 0;
+        bool chatFocus = false;
+        Page back = Page::Home;
+        const auto fillNetFields = [&] {
+            std::snprintf(lobbyName.data(), lobbyName.size(), "%s",
+                          (choices.lobbyName.empty() ? playerName(choices) + "'s Lobby" : choices.lobbyName).c_str());
+            std::string address = choices.onlineAddress, port = std::to_string(net::kPort);
+            if (const size_t colon = address.find(':'); colon != std::string::npos)
+                port = address.substr(colon + 1), address.resize(colon);
+            std::snprintf(joinAddress.data(), joinAddress.size(), "%s", address.c_str());
+            std::snprintf(joinPort.data(), joinPort.size(), "%s", port.c_str());
+            std::snprintf(nameField.data(), nameField.size(), "%s", playerName(choices).c_str());
+            std::snprintf(portField.data(), portField.size(), "%d", choices.netPort);
+            lobbyPlayers = choices.lobbyPlayers;
+        };
+        fillNetFields();
+        const auto netSetup = [&] {
+            net::Setup s;
+            s.name = playerName(choices);
+            s.cards = cardFolders(choices);
+            s.folder = cardFolder("online").string();
+            const char *all = std::getenv("SHREK_UNLOCK_ALL");
+            s.unlockAll = (all && *all == '1') || choices.unlockAll;
+            s.delay = static_cast<uint32_t>(choices.netDelay);
+            return s;
+        };
+        // SHREK_LAUNCHER_NET=lobbies|host|join|settings|room|join:ADDRESS: Netplay opens on that view or dialog, or hosts a
+        // lobby / joins one at once (tests, documentation).
+        if (const char *net = std::getenv("SHREK_LAUNCHER_NET"); net && *net)
+        {
+            const std::string v = net;
+            page = Page::Online;
+            netView = NetView::Lobbies;
+            if (v == "host")
+                wantPopup = "Host Lobby";
+            else if (v == "join")
+                wantPopup = "Join Direct";
+            else if (v == "settings")
+                wantPopup = "Network Settings";
+            else if (v == "room")
+            {
+                net::LobbySetup lobby;
+                lobby.name = lobbyName.data();
+                lobby.players = choices.lobbyPlayers;
+                lobby.port = static_cast<uint16_t>(choices.netPort);
+                session.host(netSetup(), lobby);
+            }
+            else if (v.rfind("join:", 0) == 0)
+                session.join(v.substr(5), "", netSetup());
+        }
+        // SHREK_LAUNCHER_WAIT=frames: the picture waits that much longer (for other PCs to join a room first).
+        const int shotWait = std::getenv("SHREK_LAUNCHER_WAIT") ? std::atoi(std::getenv("SHREK_LAUNCHER_WAIT")) : 0;
         // The cards and the host's address are kept as soon as they are chosen, without the debug options being edited.
         const auto keepCards = [&] {
             Choices kept = load();
             kept.cards = choices.cards;
             kept.onlineAddress = choices.onlineAddress;
+            kept.playerName = choices.playerName;
+            kept.lobbyName = choices.lobbyName;
+            kept.lobbyAddress = choices.lobbyAddress;
+            kept.lobbyPlayers = choices.lobbyPlayers;
+            kept.netPort = choices.netPort;
+            kept.netDelay = choices.netDelay;
             if (!save(kept))
                 cardStatus = "Could not write " + iniPath().string();
         };
@@ -759,6 +897,20 @@ namespace shrek::launcher
         std::snprintf(captures.data(), captures.size(), "%s", choices.captures.c_str());
         std::snprintf(captureDir.data(), captureDir.size(), "%s", choices.captureDir.c_str());
 
+        // Back: from the lobbies to the choice of how to play, from a page the room opened to the room, else home.
+        const auto goBack = [&] {
+            if (page == Page::Online && netView == NetView::Lobbies)
+            {
+                if (session.phase() != net::Phase::Idle)
+                    session.cancel();
+                netView = NetView::Choose;
+                return;
+            }
+            page = back;
+            back = Page::Home;
+            focusPlay = page == Page::Home;
+        };
+
         while (!play && !quit)
         {
             SDL_Event e;
@@ -769,8 +921,9 @@ namespace shrek::launcher
                     quit = true;
                 // Escape (or a gamepad's Circle / B through ImGui) goes back from a page.
                 if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && page != Page::Home &&
-                    !panel.holdsKeyboard())
-                    page = Page::Home, focusPlay = true;
+                    !panel.holdsKeyboard() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
+                    !(page == Page::Online && session.phase() == net::Phase::InRoom)) // a room is left with Leave Lobby
+                    goBack();
             }
             if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) && session.phase() != net::Phase::Ready)
             {
@@ -814,12 +967,54 @@ namespace shrek::launcher
                 ImGui::PopFont();
                 ImGui::SetCursorScreenPos(ImVec2(head.x + 46.0f * scale, ImGui::GetCursorScreenPos().y - 6.0f * scale));
                 ImGui::TextDisabled("PLAYSTATION 2  -  USA, SLUS-21197");
-                if (page != Page::Home)
+                const bool inRoom = session.phase() == net::Phase::InRoom;
+                if (page == Page::Online && inRoom)
+                {
+                    // The room: the mods this PC plays with, in the top right corner (Back is Leave Lobby).
+                    std::vector<std::string> on;
+                    namespace video = bozo::app::video;
+                    const video::Settings &vs = video::edited();
+                    if (!video::texturePackFolder(vs.texturePack).empty())
+                        on.push_back("HD Texture Packs");
+                    if (vs.textureUpscale.on())
+                        on.push_back("Texture Upscaling");
+                    if (vs.textureSmoothing > 0)
+                        on.push_back("Texture Smoothing");
+                    if (vs.sharpPixels)
+                        on.push_back("Sharp Pixels");
+                    if (vs.antiAliasing > 0)
+                        on.push_back("Anti-aliasing");
+                    if (vs.frameRate < 0)
+                        on.push_back("Monitor Frame Rate");
+                    if (choices.unlockAll)
+                        on.push_back("Unlock Everything");
+                    if (aspectValue(choices.aspect) > 0.0f)
+                        on.push_back("Widescreen");
+                    const std::string mods = on.empty() ? "Mods: none" : on.size() == 1 ? "Mods: " + on[0]
+                                                                         : "Mods: " + on[0] + " +" + std::to_string(on.size() - 1) + " more";
+                    const float w = ImGui::CalcTextSize(mods.c_str()).x;
+                    ImGui::SetCursorScreenPos(ImVec2(head.x + ImGui::GetContentRegionAvail().x - w, head.y + 10.0f * scale));
+                    ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+                    if (ImGui::Selectable(mods.c_str(), false, ImGuiSelectableFlags_None, ImVec2(w, 0)))
+                        page = Page::Mods, back = Page::Online, packages = readPackages();
+                    ImGui::PopStyleColor();
+                    ImGui::SetCursorScreenPos(ImVec2(head.x, head.y + 58.0f * scale));
+                }
+                else if (page != Page::Home)
                 {
                     const float w = 90.0f * scale;
+                    if (page == Page::Online)
+                    {
+                        // This player's name: Network Settings.
+                        const float nameWidth = 200.0f * scale;
+                        ImGui::SetCursorScreenPos(ImVec2(head.x + ImGui::GetContentRegionAvail().x - w - nameWidth - ImGui::GetStyle().ItemSpacing.x,
+                                                         head.y + 4.0f * scale));
+                        if (ImGui::Button(playerName(choices).c_str(), ImVec2(nameWidth, 0)))
+                            fillNetFields(), wantPopup = "Network Settings";
+                    }
                     ImGui::SetCursorScreenPos(ImVec2(head.x + ImGui::GetContentRegionAvail().x - w, head.y + 4.0f * scale));
                     if (ImGui::Button("< Back", ImVec2(w, 0)))
-                        page = Page::Home, focusPlay = true;
+                        goBack();
                     ImGui::SetCursorScreenPos(ImVec2(head.x, head.y + 58.0f * scale));
                 }
                 else
@@ -828,24 +1023,27 @@ namespace shrek::launcher
                     const float w = 90.0f * scale;
                     ImGui::SetCursorScreenPos(ImVec2(head.x + ImGui::GetContentRegionAvail().x - w, head.y + 4.0f * scale));
                     if (ImGui::Button("Mods", ImVec2(w, 0)))
-                        page = Page::Mods, packages = readPackages();
+                        page = Page::Mods, back = Page::Home, packages = readPackages();
                     ImGui::SetCursorScreenPos(ImVec2(head.x, head.y + 58.0f * scale));
                 }
                 accentLine();
-                if (page != Page::Home)
+                if (page != Page::Home && !(page == Page::Online && inRoom))
                 {
                     ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
-                    ImGui::TextUnformatted(pageName(page));
+                    ImGui::TextUnformatted(page == Page::Online && netView == NetView::Lobbies ? "LOBBIES" : pageName(page));
                     ImGui::PopStyleColor();
                 }
 
-                if (page != Page::Online && session.phase() != net::Phase::Idle)
-                    session.cancel(); // left the page
+                // A room stays while its own Settings and Mods pages are open; any other page leaves it.
+                if (session.phase() != net::Phase::Idle && page != Page::Online && back != Page::Online)
+                    session.cancel();
                 const float footer = 66.0f * scale;
+                const bool bare = page == Page::Home || page == Page::Online;
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-                                    page == Page::Home ? ImVec2(0.0f, 0.0f) : ImVec2(18.0f * scale, 14.0f * scale));
+                                    page == Page::Home ? ImVec2(0.0f, 0.0f) : page == Page::Online ? ImVec2(0.0f, 10.0f * scale)
+                                                                                                    : ImVec2(18.0f * scale, 14.0f * scale));
                 ImGui::BeginChild("page", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding,
-                                  page == Page::Home ? ImGuiWindowFlags_NoBackground : ImGuiWindowFlags_None);
+                                  bare ? ImGuiWindowFlags_NoBackground : ImGuiWindowFlags_None);
                 ImGui::PopStyleVar();
                 switch (page)
                 {
@@ -873,8 +1071,8 @@ namespace shrek::launcher
                     const std::string inSlots = "Slot 1: " + cardName(choices.cards[0]) + "\nSlot 2: " + cardName(choices.cards[1]);
                     if (card("cards", "Memory cards", inSlots.c_str(), size))
                         page = Page::Cards, cards = readCards(choices);
-                    if (card("online", "Play online", "With a friend on another PC, over Tailscale or Radmin VPN.", size))
-                        page = Page::Online;
+                    if (card("online", "Netplay", "Up to four players on other PCs: your network, Radmin VPN or Tailscale.", size))
+                        page = Page::Online, netView = NetView::Choose;
                     ImGui::SameLine();
                     if (card("disc", "Disc check", "Your disc's files against the known release.", size))
                         page = Page::Disc;
@@ -897,95 +1095,293 @@ namespace shrek::launcher
                     break;
                 case Page::Online:
                 {
-                    if (SDL_GetTicks() - addressesAt > 2000)
-                    {
-                        addresses = net::addresses();
-                        addressesAt = SDL_GetTicks();
-                    }
                     const net::Phase phase = session.phase();
-                    const bool busy = phase == net::Phase::Working;
-                    const auto setup = [&] {
-                        net::Setup s;
-                        s.cards = cardFolders(choices);
-                        s.folder = cardFolder("online").string();
-                        const char *all = std::getenv("SHREK_UNLOCK_ALL");
-                        s.unlockAll = (all && *all == '1') || choices.unlockAll;
-                        return s;
-                    };
-                    const float gap = ImGui::GetStyle().ItemSpacing.x;
-                    const ImVec2 panelSize((ImGui::GetContentRegionAvail().x - gap) * 0.5f, 236.0f * scale);
-                    ImGui::PushStyleColor(ImGuiCol_ChildBg, kBackground);
-                    ImGui::BeginChild("host", panelSize, ImGuiChildFlags_Borders);
-                    ImGui::TextColored(kAccent, "HOST A GAME");
-                    ImGui::TextWrapped("You are player 1, with your memory card. Give your friend one of these addresses:");
-                    ImGui::BeginChild("addresses", ImVec2(0, 92.0f * scale), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
-                    for (size_t i = 0; i < addresses.size(); ++i)
+                    if (phase == net::Phase::InRoom)
                     {
-                        const net::Address &a = addresses[i];
-                        ImGui::PushID(static_cast<int>(i));
-                        if (ImGui::SmallButton(copied == a.ip ? "Copied" : "Copy"))
+                        // ---- The room: the seats, the notes, the chat ----
+                        const net::Room room = session.room();
+                        const float gap = 24.0f * scale;
+                        const float chatWidth = std::max(300.0f * scale, ImGui::GetContentRegionAvail().x * 0.3f);
+                        ImGui::BeginChild("players", ImVec2(ImGui::GetContentRegionAvail().x - chatWidth - gap, 0), ImGuiChildFlags_None,
+                                          ImGuiWindowFlags_NoBackground);
+                        ImGui::TextColored(kAccent, "PLAYERS");
+                        ImGui::SameLine(0.0f, 30.0f * scale);
+                        ImGui::TextDisabled("%d / %d seated", room.seated(), room.maxPlayers);
+                        const float rowHeight = 44.0f * scale;
+                        ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, kHeaderRow);
+                        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * scale, 0.0f));
+                        if (ImGui::BeginTable("seats", 6, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoPadOuterX))
                         {
-                            SDL_SetClipboardText(a.ip.c_str());
-                            copied = a.ip;
+                            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 30.0f * scale);
+                            ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed, 60.0f * scale);
+                            ImGui::TableSetupColumn("Player", ImGuiTableColumnFlags_WidthStretch);
+                            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 130.0f * scale);
+                            ImGui::TableSetupColumn("Latency", ImGuiTableColumnFlags_WidthFixed, 100.0f * scale);
+                            ImGui::TableSetupColumn("Kick", ImGuiTableColumnFlags_WidthFixed, 56.0f * scale);
+                            ImGui::TableNextRow(ImGuiTableRowFlags_Headers, 34.0f * scale);
+                            for (int c = 0; c < 6; ++c)
+                            {
+                                ImGui::TableSetColumnIndex(c);
+                                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 7.0f * scale);
+                                ImGui::TableHeader(ImGui::TableGetColumnName(c));
+                            }
+                            for (int s = 0; s < room.maxPlayers; ++s)
+                            {
+                                const net::Seat &seat = room.seats[s];
+                                const bool taken = seat.state != net::Seat::State::Open;
+                                ImGui::PushID(s);
+                                ImGui::TableNextRow(ImGuiTableRowFlags_None, rowHeight);
+                                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
+                                                       ImGui::GetColorU32(taken ? kBackground : ImVec4(0.085f, 0.105f, 0.155f, 1.0f)));
+                                ImGui::TableSetColumnIndex(0);
+                                const float top = ImGui::GetCursorPosY(), middle = top + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+                                // The whole row: dragged by the host onto another seat.
+                                ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                                                  ImVec2(0, rowHeight));
+                                if (room.hosting && taken && ImGui::BeginDragDropSource())
+                                {
+                                    ImGui::SetDragDropPayload("SEAT", &s, sizeof s);
+                                    ImGui::Text("Move %s", seat.name.c_str());
+                                    ImGui::EndDragDropSource();
+                                }
+                                if (room.hosting && ImGui::BeginDragDropTarget())
+                                {
+                                    if (const ImGuiPayload *p = ImGui::AcceptDragDropPayload("SEAT"))
+                                        session.move(*static_cast<const int *>(p->Data), s);
+                                    ImGui::EndDragDropTarget();
+                                }
+                                const ImVec2 cell = ImGui::GetItemRectMin();
+                                drawHandle(ImVec2(cell.x + 13.0f * scale, cell.y + rowHeight * 0.5f), 16.0f * scale,
+                                           ImGui::GetColorU32(room.hosting && taken ? kDim : kBorder));
+                                ImGui::TableSetColumnIndex(1);
+                                ImGui::SetCursorPosY(middle);
+                                ImGui::Text("P%d", s + 1);
+                                ImGui::TableSetColumnIndex(2);
+                                ImGui::SetCursorPosY(middle);
+                                if (taken)
+                                {
+                                    ImGui::TextUnformatted(seat.name.c_str());
+                                    if (s == room.mySeat)
+                                    {
+                                        ImGui::SameLine();
+                                        ImGui::TextDisabled("(you)");
+                                    }
+                                }
+                                else
+                                    ImGui::TextDisabled("Open slot");
+                                ImGui::TableSetColumnIndex(3);
+                                ImGui::SetCursorPosY(middle);
+                                switch (seat.state)
+                                {
+                                case net::Seat::State::Host: ImGui::TextColored(kGood, "Host"); break;
+                                case net::Seat::State::Ready: ImGui::TextColored(kGood, "Ready"); break;
+                                case net::Seat::State::Joined: ImGui::TextUnformatted("Joined"); break;
+                                case net::Seat::State::Joining: ImGui::TextDisabled("Connecting"); break;
+                                default: ImGui::TextDisabled("Waiting"); break;
+                                }
+                                ImGui::TableSetColumnIndex(4);
+                                ImGui::SetCursorPosY(middle);
+                                if (taken && seat.ping >= 0)
+                                    ImGui::Text("%d ms", seat.ping);
+                                else
+                                    ImGui::TextDisabled("-");
+                                ImGui::TableSetColumnIndex(5);
+                                const float side = 34.0f * scale;
+                                ImGui::SetCursorPosY(top + (rowHeight - side) * 0.5f);
+                                const bool canKick = room.hosting && taken && s != room.mySeat;
+                                ImGui::BeginDisabled(!canKick);
+                                if (ImGui::Button("##kick", ImVec2(side, side)))
+                                    session.kick(s);
+                                if (canKick && ImGui::IsItemHovered())
+                                    ImGui::SetTooltip("Remove %s from the lobby", seat.name.c_str());
+                                ImGui::EndDisabled();
+                                drawBoot(ImGui::GetItemRectMin(), side, ImGui::GetColorU32(canKick ? kText : kDim));
+                                ImGui::PopID();
+                            }
+                            ImGui::EndTable();
                         }
-                        ImGui::PopID();
-                        ImGui::SameLine();
-                        ImGui::TextUnformatted(a.ip.c_str());
-                        ImGui::SameLine();
-                        if (a.vpn)
-                            ImGui::TextColored(kGood, "%s", a.network.c_str());
-                        else
-                            ImGui::TextDisabled("%s: same network only", a.network.c_str());
-                    }
-                    if (addresses.empty())
-                        ImGui::TextDisabled("This PC is on no network.");
-                    ImGui::EndChild();
-                    ImGui::BeginDisabled(busy || !disc.ready);
-                    if (ImGui::Button("Host game", ImVec2(150.0f * scale, 0)))
-                        session.host(setup());
-                    ImGui::EndDisabled();
-                    ImGui::EndChild();
-                    ImGui::SameLine();
-                    ImGui::BeginChild("join", panelSize, ImGuiChildFlags_Borders);
-                    ImGui::PopStyleColor();
-                    ImGui::TextColored(kAccent, "JOIN A GAME");
-                    ImGui::TextWrapped("You are player 2, on a copy of the host's memory card: your own is not touched.");
-                    ImGui::BeginDisabled(busy || !disc.ready);
-                    ImGui::SetNextItemWidth(-1.0f);
-                    const bool entered = ImGui::InputTextWithHint("##address", "The host's address, as 100.101.102.103", hostAddress.data(),
-                                                                  hostAddress.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-                    if (ImGui::Button("Join game", ImVec2(150.0f * scale, 0)) || entered)
-                    {
-                        choices.onlineAddress = hostAddress.data();
-                        keepCards();
-                        session.join(choices.onlineAddress, setup());
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::EndChild();
-
-                    const std::string message = session.message();
-                    if (busy)
-                    {
-                        if (ImGui::Button("Cancel"))
-                            session.cancel();
-                        ImGui::SameLine();
-                    }
-                    if (phase != net::Phase::Idle && !message.empty())
-                    {
-                        ImGui::PushStyleColor(ImGuiCol_Text, phase == net::Phase::Failed ? kBad : kText);
-                        ImGui::TextWrapped("%s", message.c_str());
+                        ImGui::PopStyleVar();
                         ImGui::PopStyleColor();
+                        ImGui::Spacing();
+                        ImGui::PushTextWrapPos(0.0f);
+                        if (room.unlockAll)
+                            ImGui::TextColored(kAccent, "Unlock Everything is on for this match (the host's choice): every fighter and arena "
+                                                        "is open to everyone.");
+                        else
+                            ImGui::TextColored(kAccent, "Unlock Everything is off (the host's choice): fighters and arenas are as the host's "
+                                                        "memory card has them.");
+                        ImGui::Spacing();
+                        ImGui::TextColored(kGood, "Everyone plays on a copy of the host's memory card: your own cards are not touched.");
+                        ImGui::TextColored(kGood, "Online matches are 4:3, whatever Widescreen is set to.");
+                        ImGui::Spacing();
+                        ImGui::TextDisabled(room.hosting ? "Drag a row to move a player to another seat." : "The host can move players between seats.");
+                        if (room.hosting && !choices.lobbyAddress.empty())
+                        {
+                            const std::string at = choices.lobbyAddress + ":" + std::to_string(choices.netPort);
+                            ImGui::AlignTextToFramePadding();
+                            ImGui::TextDisabled("Friends join directly at %s", at.c_str());
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton(copied == at ? "Copied" : "Copy"))
+                                SDL_SetClipboardText(at.c_str()), copied = at;
+                        }
+                        if (const std::string m = session.message(); m.find("firewall") != std::string::npos)
+                            ImGui::TextColored(kBad, "%s", m.c_str());
+                        ImGui::PopTextWrapPos();
+                        ImGui::EndChild();
+
+                        ImGui::SameLine(0.0f, gap);
+                        ImGui::BeginChild("chatSide", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                        ImGui::TextColored(kAccent, "CHAT");
+                        const float inputHeight = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 12.0f * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * scale);
+                        ImGui::BeginChild("lines", ImVec2(0, -inputHeight), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+                        ImGui::PopStyleVar(2);
+                        ImGui::PushTextWrapPos(0.0f);
+                        if (room.chat.empty())
+                            ImGui::TextDisabled("Say hello - everyone in the room sees this.");
+                        for (const net::ChatLine &l : room.chat)
+                        {
+                            if (l.from.empty())
+                                ImGui::TextDisabled("%s", l.text.c_str());
+                            else
+                            {
+                                ImGui::TextColored(kAccent, "%s:", l.from.c_str());
+                                ImGui::SameLine();
+                                ImGui::TextUnformatted(l.text.c_str());
+                            }
+                        }
+                        ImGui::PopTextWrapPos();
+                        if (room.chatCount != chatSeen)
+                        {
+                            chatSeen = room.chatCount;
+                            ImGui::SetScrollHereY(1.0f);
+                        }
+                        ImGui::EndChild();
+                        const float send = 80.0f * scale;
+                        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - send - ImGui::GetStyle().ItemSpacing.x);
+                        if (chatFocus)
+                            ImGui::SetKeyboardFocusHere(), chatFocus = false;
+                        const bool entered = ImGui::InputTextWithHint("##say", "Message the lobby...", chatField.data(), chatField.size(),
+                                                                      ImGuiInputTextFlags_EnterReturnsTrue);
+                        ImGui::SameLine();
+                        if ((ImGui::Button("Send", ImVec2(send, 0)) || entered) && chatField[0])
+                        {
+                            session.chat(chatField.data());
+                            chatField[0] = 0;
+                            chatFocus = true;
+                        }
+                        ImGui::EndChild();
+                        break;
                     }
-                    ImGui::SeparatorText("Playing over the internet");
-                    ImGui::TextWrapped("Both PCs need the same VPN: Tailscale (share your PC with your friend, or be in one tailnet) or "
-                                       "Radmin VPN (join one network). Both need the same version of this game and their own disc.");
-                    if (ImGui::Button("Get Tailscale"))
-                        SDL_OpenURL("https://tailscale.com/download");
-                    ImGui::SameLine();
-                    if (ImGui::Button("Get Radmin VPN"))
-                        SDL_OpenURL("https://www.radmin-vpn.com/");
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("If Windows asks about the firewall, allow the game.");
+
+                    if (netView == NetView::Choose)
+                    {
+                        // ---- How to play ----
+                        ImGui::TextDisabled("How do you want to play? You can change this any time by coming back here.");
+                        ImGui::Spacing();
+                        ImGui::Spacing();
+                        const float gap = 34.0f * scale;
+                        const ImVec2 size(std::min(560.0f * scale, (ImGui::GetContentRegionAvail().x - gap) * 0.5f), 200.0f * scale);
+                        if (card("lan", "LAN / Direct IP",
+                                 "Play with someone on your network or VPN (Radmin VPN, Tailscale), or connect straight to an address "
+                                 "they give you. No account, no lobby server.",
+                                 size))
+                            netView = NetView::Lobbies, foundAt = 0;
+                        ImGui::SameLine(0.0f, gap);
+                        ImGui::BeginDisabled();
+                        card("internet", "Online Netplay",
+                             "Find players anywhere through a lobby server. Coming later: this port has no lobby server yet, so "
+                             "use LAN / Direct IP with a VPN to play over the internet.",
+                             size);
+                        ImGui::EndDisabled();
+                        break;
+                    }
+
+                    // ---- The lobbies on this PC's networks ----
+                    finder.poll();
+                    if (foundAt == 0 || SDL_GetTicks() - foundAt > 3000)
+                    {
+                        std::vector<std::string> also;
+                        if (!choices.onlineAddress.empty())
+                            also.push_back(choices.onlineAddress);
+                        finder.refresh(also);
+                        foundAt = SDL_GetTicks();
+                    }
+                    const std::vector<net::Lobby> lobbies = finder.lobbies();
+                    const bool busy = phase == net::Phase::Working;
+                    ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, kHeaderRow);
+                    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8.0f * scale, 0.0f));
+                    if (ImGui::BeginTable("lobbies", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoPadOuterX))
+                    {
+                        ImGui::TableSetupColumn("Lobby", ImGuiTableColumnFlags_WidthStretch);
+                        ImGui::TableSetupColumn("Players", ImGuiTableColumnFlags_WidthFixed, 130.0f * scale);
+                        ImGui::TableSetupColumn("Latency", ImGuiTableColumnFlags_WidthFixed, 130.0f * scale);
+                        ImGui::TableSetupColumn("Join", ImGuiTableColumnFlags_WidthFixed, 130.0f * scale);
+                        ImGui::TableNextRow(ImGuiTableRowFlags_Headers, 34.0f * scale);
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            ImGui::TableSetColumnIndex(c);
+                            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 7.0f * scale);
+                            ImGui::TableHeader(ImGui::TableGetColumnName(c));
+                        }
+                        const float rowHeight = 44.0f * scale;
+                        for (size_t i = 0; i < lobbies.size(); ++i)
+                        {
+                            const net::Lobby &l = lobbies[i];
+                            ImGui::PushID(static_cast<int>(i));
+                            ImGui::TableNextRow(ImGuiTableRowFlags_None, rowHeight);
+                            ImGui::TableSetColumnIndex(0);
+                            const float top = ImGui::GetCursorPosY(), middle = top + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+                            ImGui::SetCursorPosY(middle);
+                            ImGui::TextUnformatted(l.name.c_str());
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("%s%s", l.password ? "(password)  " : "", ("by " + l.host).c_str());
+                            ImGui::TableSetColumnIndex(1);
+                            ImGui::SetCursorPosY(middle);
+                            ImGui::Text("%d / %d", l.players, l.maxPlayers);
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::SetCursorPosY(middle);
+                            ImGui::Text("%d ms", std::max(l.ping, 0));
+                            ImGui::TableSetColumnIndex(3);
+                            ImGui::SetCursorPosY(top + (rowHeight - ImGui::GetFrameHeight()) * 0.5f);
+                            ImGui::BeginDisabled(busy || !l.sameBuild || !l.open || !disc.ready);
+                            if (ImGui::Button(!l.sameBuild ? "Other version" : !l.open ? "Full" : "Join", ImVec2(-1.0f, 0)))
+                            {
+                                joining = l.address;
+                                if (l.password)
+                                    joinPassword[0] = 0, wantPopup = "Lobby password";
+                                else
+                                    session.join(l.address, "", netSetup());
+                            }
+                            ImGui::EndDisabled();
+                            ImGui::PopID();
+                        }
+                        ImGui::EndTable();
+                    }
+                    ImGui::PopStyleVar();
+                    ImGui::PopStyleColor();
+                    ImGui::Spacing();
+                    if (lobbies.empty())
+                        ImGui::TextUnformatted(finder.asking() ? "Looking for lobbies..." : "No lobbies yet - host one.");
+                    ImGui::Spacing();
+                    if (phase != net::Phase::Idle)
+                    {
+                        const std::string m = session.message();
+                        if (busy && ImGui::Button("Cancel"))
+                            session.cancel();
+                        if (busy)
+                            ImGui::SameLine();
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextColored(phase == net::Phase::Failed ? kBad : kText, "%s", m.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetWindowHeight() - 3.2f * ImGui::GetTextLineHeightWithSpacing()));
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("Lobbies on your home network and on Radmin VPN show here by themselves. A friend on Tailscale: "
+                                        "Join Direct with their address. Everyone needs the same version of this game and their own "
+                                        "disc.");
+                    ImGui::PopTextWrapPos();
                     break;
                 }
                 case Page::Cards:
@@ -1155,7 +1551,7 @@ namespace shrek::launcher
                         {"Cheats", "Unlock Everything",
                          "Every arena and character open from the start: the game's own developer switch, set while you play. "
                          "Nothing about it is written to your memory card, so turning it off puts your own progress back. "
-                         "Online, the host's choice counts for both players.",
+                         "Online, the host's choice counts for everyone.",
                          [&] { return choices.unlockAll; }, [&](bool on) { choices.unlockAll = on, choicesChanged = true; }, nullptr},
                         {"Visual", "HD Texture Packs",
                          "Replaces the game's textures with your own pictures: a pack is a folder of <identity>.png files. Install one "
@@ -1407,24 +1803,289 @@ namespace shrek::launcher
                 }
                 ImGui::EndChild();
 
-                // Footer: the line, then PLAY at the bottom right.
+                // Footer: the line, then PLAY at the bottom right (Netplay: its own buttons).
                 accentLine();
                 const ImVec2 play_size(190.0f * scale, 44.0f * scale);
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - play_size.x);
-                ImGui::BeginDisabled(!disc.ready || page == Page::Online); // there, Host and Join start it
-                if (focusPlay && page == Page::Home)
+                const net::Phase netPhase = session.phase();
+                if (page == Page::Online && netPhase == net::Phase::InRoom)
                 {
-                    ImGui::SetKeyboardFocusHere();
-                    focusPlay = false;
+                    const ImVec2 button(150.0f * scale, play_size.y);
+                    if (redButton("Leave Lobby", button))
+                        session.cancel(), netView = NetView::Lobbies, foundAt = 0;
+                    ImGui::SameLine();
+                    if (ImGui::Button("Settings", button))
+                        page = Page::Controls, back = Page::Online;
+                    ImGui::SameLine();
+                    if (ImGui::Button("Mods", button))
+                        page = Page::Mods, back = Page::Online, packages = readPackages();
+                    std::string why;
+                    const bool ready = session.canStart(why);
+                    ImGui::SameLine();
+                    const float whyWidth = ImGui::GetContentRegionAvail().x - play_size.x - ImGui::GetStyle().ItemSpacing.x;
+                    const ImVec2 whyAt = ImGui::GetCursorScreenPos();
+                    if (!ready && whyWidth > 0.0f)
+                    {
+                        const ImVec2 textSize = ImGui::CalcTextSize(why.c_str());
+                        ImGui::GetWindowDrawList()->AddText(ImVec2(whyAt.x + whyWidth - textSize.x, whyAt.y + (play_size.y - textSize.y) * 0.5f),
+                                                            ImGui::GetColorU32(kDim), why.c_str());
+                    }
+                    ImGui::SetCursorScreenPos(ImVec2(whyAt.x + std::max(whyWidth, 0.0f) + ImGui::GetStyle().ItemSpacing.x, whyAt.y));
+                    ImGui::BeginDisabled(!ready);
+                    if (bigButton("PLAY", play_size))
+                        session.start();
+                    ImGui::EndDisabled();
                 }
-                if (bigButton(disc.ready ? "PLAY" : "PLAY (disc not ready)", play_size))
-                    play = true;
-                ImGui::EndDisabled();
+                else if (page == Page::Online && netView == NetView::Lobbies)
+                {
+                    const ImVec2 button(180.0f * scale, play_size.y);
+                    const bool busy = netPhase == net::Phase::Working;
+                    ImGui::BeginDisabled(busy || !disc.ready);
+                    if (accentButton("Host Lobby", button))
+                        fillNetFields(), wantPopup = "Host Lobby";
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Network Settings", button))
+                        fillNetFields(), wantPopup = "Network Settings";
+                    ImGui::SameLine();
+                    if (ImGui::Button("Refresh", ImVec2(110.0f * scale, play_size.y)))
+                        foundAt = 0;
+                    ImGui::SameLine();
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - button.x);
+                    ImGui::BeginDisabled(busy || !disc.ready);
+                    if (ImGui::Button("Join Direct", button))
+                        fillNetFields(), joinPassword[0] = 0, wantPopup = "Join Direct";
+                    ImGui::EndDisabled();
+                }
+                else if (page != Page::Online)
+                {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - play_size.x);
+                    ImGui::BeginDisabled(!disc.ready);
+                    if (focusPlay && page == Page::Home)
+                    {
+                        ImGui::SetKeyboardFocusHere();
+                        focusPlay = false;
+                    }
+                    if (bigButton(disc.ready ? "PLAY" : "PLAY (disc not ready)", play_size))
+                        play = true;
+                    ImGui::EndDisabled();
+                }
+
+                // Netplay's dialogs.
+                if (!wantPopup.empty())
+                    ImGui::OpenPopup(wantPopup.c_str()), wantPopup.clear();
+                const auto dialog = [&](const char *name, float width) {
+                    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+                    ImGui::SetNextWindowSize(ImVec2(width * scale, 0.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f * scale, 20.0f * scale));
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * scale);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(18.0f * scale, 11.0f * scale));
+                    const bool open = ImGui::BeginPopupModal(name, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+                    ImGui::PopStyleVar(3);
+                    if (open)
+                        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(16.0f * scale, 9.0f * scale));
+                    return open;
+                };
+                const auto label = [](const char *text) {
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("%s", text);
+                };
+                const auto endDialog = [] {
+                    ImGui::PopStyleVar();
+                    ImGui::EndPopup();
+                };
+                const ImVec2 dialogButton(150.0f * scale, 0.0f);
+                if (dialog("Host Lobby", 620.0f))
+                {
+                    label("Lobby name");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText("##name", lobbyName.data(), lobbyName.size());
+                    label("Max Players");
+                    static const char *const counts[] = {"2", "3", "4"};
+                    int count = lobbyPlayers - 2;
+                    ImGui::SetNextItemWidth(180.0f * scale);
+                    if (ImGui::Combo("##players", &count, counts, 3))
+                        lobbyPlayers = count + 2;
+                    const std::vector<net::Address> here = net::addresses();
+                    std::vector<std::string> shown;
+                    for (const net::Address &a : here)
+                        shown.push_back(a.network + " (" + a.ip + ")");
+                    if (addressIndex >= static_cast<int>(here.size()))
+                        addressIndex = 0;
+                    for (size_t i = 0; i < here.size(); ++i)
+                        if (here[i].ip == choices.lobbyAddress && ImGui::IsWindowAppearing())
+                            addressIndex = static_cast<int>(i);
+                    const float portWidth = 160.0f * scale, column = ImGui::GetContentRegionAvail().x - portWidth;
+                    ImGui::Spacing();
+                    const float startX = ImGui::GetCursorPosX();
+                    ImGui::TextDisabled("Advertised IP Address");
+                    ImGui::SameLine(startX + column);
+                    ImGui::TextDisabled("Port");
+                    ImGui::SetNextItemWidth(column - ImGui::GetStyle().ItemSpacing.x);
+                    if (ImGui::BeginCombo("##address", here.empty() ? "This PC only" : shown[addressIndex].c_str()))
+                    {
+                        for (size_t i = 0; i < here.size(); ++i)
+                            if (ImGui::Selectable(shown[i].c_str(), static_cast<int>(i) == addressIndex))
+                                addressIndex = static_cast<int>(i);
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText("##port", portField.data(), portField.size(), ImGuiInputTextFlags_CharsDecimal);
+                    label("Password (optional)");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText("##password", lobbyPassword.data(), lobbyPassword.size(), ImGuiInputTextFlags_Password);
+                    ImGui::Spacing();
+                    ImGui::Spacing();
+                    if (ImGui::Button("Cancel", dialogButton))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::SameLine();
+                    const int port = std::atoi(portField.data());
+                    ImGui::BeginDisabled(port <= 0 || port > 65535);
+                    if (ImGui::Button("Create Lobby", ImVec2(180.0f * scale, 0.0f)))
+                    {
+                        choices.lobbyName = lobbyName.data();
+                        choices.lobbyPlayers = lobbyPlayers;
+                        choices.netPort = port;
+                        choices.lobbyAddress = here.empty() ? "" : here[addressIndex].ip;
+                        keepCards();
+                        net::LobbySetup lobby;
+                        lobby.name = choices.lobbyName;
+                        lobby.players = lobbyPlayers;
+                        lobby.port = static_cast<uint16_t>(port);
+                        lobby.password = lobbyPassword.data();
+                        session.host(netSetup(), lobby);
+                        chatSeen = 0;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndDisabled();
+                    endDialog();
+                }
+                if (dialog("Join Direct", 620.0f))
+                {
+                    const float portWidth = 160.0f * scale, column = ImGui::GetContentRegionAvail().x - portWidth;
+                    ImGui::Spacing();
+                    const float startX = ImGui::GetCursorPosX();
+                    ImGui::TextDisabled("Host's address");
+                    ImGui::SameLine(startX + column);
+                    ImGui::TextDisabled("Port");
+                    ImGui::SetNextItemWidth(column - ImGui::GetStyle().ItemSpacing.x);
+                    if (ImGui::IsWindowAppearing())
+                        ImGui::SetKeyboardFocusHere();
+                    bool go = ImGui::InputTextWithHint("##address", "100.101.102.103", joinAddress.data(), joinAddress.size(),
+                                                       ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText("##port", joinPort.data(), joinPort.size(), ImGuiInputTextFlags_CharsDecimal);
+                    label("Password (if the lobby has one)");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    go |= ImGui::InputText("##password", joinPassword.data(), joinPassword.size(),
+                                           ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::Spacing();
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("The host's Tailscale, Radmin VPN or home network address: the host sees it in their lobby.");
+                    ImGui::PopTextWrapPos();
+                    ImGui::Spacing();
+                    if (ImGui::Button("Cancel", dialogButton))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!joinAddress[0]);
+                    if ((ImGui::Button("Join", dialogButton) || go) && joinAddress[0])
+                    {
+                        const std::string port = joinPort[0] ? joinPort.data() : std::to_string(net::kPort);
+                        choices.onlineAddress = std::string(joinAddress.data()) + (port == std::to_string(net::kPort) ? "" : ":" + port);
+                        keepCards();
+                        session.join(std::string(joinAddress.data()) + ":" + port, joinPassword.data(), netSetup());
+                        chatSeen = 0;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndDisabled();
+                    endDialog();
+                }
+                if (dialog("Lobby password", 520.0f))
+                {
+                    label("This lobby has a password.");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::IsWindowAppearing())
+                        ImGui::SetKeyboardFocusHere();
+                    const bool go = ImGui::InputText("##password", joinPassword.data(), joinPassword.size(),
+                                                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::Spacing();
+                    if (ImGui::Button("Cancel", dialogButton))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Join", dialogButton) || go)
+                    {
+                        session.join(joining, joinPassword.data(), netSetup());
+                        chatSeen = 0;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    endDialog();
+                }
+                if (dialog("Network Settings", 700.0f))
+                {
+                    label("Your name (what the others see in the room)");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText("##name", nameField.data(), 25);
+                    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("Port for hosting");
+                    ImGui::SameLine(half + ImGui::GetStyle().ItemSpacing.x + ImGui::GetStyle().WindowPadding.x);
+                    ImGui::TextDisabled("Input delay");
+                    ImGui::SetNextItemWidth(half);
+                    ImGui::InputText("##port", portField.data(), portField.size(), ImGuiInputTextFlags_CharsDecimal);
+                    ImGui::SameLine();
+                    static const char *const delays[] = {"Automatic (from the ping)", "2 frames", "3 frames", "4 frames", "5 frames", "6 frames",
+                                                         "7 frames", "8 frames", "9 frames", "10 frames", "11 frames", "12 frames"};
+                    int delayIndex = choices.netDelay < 2 ? 0 : choices.netDelay - 1;
+                    ImGui::SetNextItemWidth(half);
+                    if (ImGui::Combo("##delay", &delayIndex, delays, 12))
+                        choices.netDelay = delayIndex == 0 ? 0 : delayIndex + 1;
+                    ImGui::Spacing();
+                    ImGui::SeparatorText("Playing over the internet");
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("Everyone needs the same VPN: Radmin VPN (join one network: its lobbies are listed by "
+                                        "themselves) or Tailscale (share your PC with your friends: they Join Direct with your "
+                                        "address). If Windows asks about the firewall, allow the game.");
+                    ImGui::PopTextWrapPos();
+                    if (ImGui::Button("Get Radmin VPN"))
+                        SDL_OpenURL("https://www.radmin-vpn.com/");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Get Tailscale"))
+                        SDL_OpenURL("https://tailscale.com/download");
+                    ImGui::SeparatorText("This PC's addresses");
+                    const std::vector<net::Address> here = net::addresses();
+                    for (size_t i = 0; i < here.size(); ++i)
+                    {
+                        ImGui::PushID(static_cast<int>(i));
+                        if (ImGui::SmallButton(copied == here[i].ip ? "Copied" : "Copy"))
+                            SDL_SetClipboardText(here[i].ip.c_str()), copied = here[i].ip;
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(here[i].ip.c_str());
+                        ImGui::SameLine();
+                        ImGui::TextColored(here[i].vpn ? kGood : kDim, "%s", here[i].network.c_str());
+                        ImGui::PopID();
+                    }
+                    if (here.empty())
+                        ImGui::TextDisabled("This PC is on no network.");
+                    ImGui::Spacing();
+                    if (ImGui::Button("Done", dialogButton))
+                    {
+                        std::string name = nameField.data();
+                        while (!name.empty() && name.back() == ' ')
+                            name.pop_back();
+                        choices.playerName = name == playerName(Choices{}) ? "" : name;
+                        if (const int port = std::atoi(portField.data()); port > 0 && port < 65536)
+                            choices.netPort = port;
+                        keepCards();
+                        ImGui::CloseCurrentPopup();
+                    }
+                    endDialog();
+                }
                 ImGui::End();
             });
             if (autoplay && shotFrames == 0 && disc.ready)
                 play = true;
-            if (shot && *shot && ++shotFrames == 10 + 8 * static_cast<int>(clicks.size()) + 6)
+            if (shot && *shot && ++shotFrames == 10 + 8 * static_cast<int>(clicks.size()) + 6 + shotWait)
             {
                 using ReadPixels = void (*)(int, int, int, int, unsigned, unsigned, void *); // x64: one calling convention
                 const auto readPixels = reinterpret_cast<ReadPixels>(SDL_GL_GetProcAddress("glReadPixels"));

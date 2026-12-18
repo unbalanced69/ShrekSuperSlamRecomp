@@ -1,6 +1,6 @@
 // Shrek SuperSlam's launcher: the screen before the game (in the style of psxrecomp's), in its own window. Home (the
 // disc's state and PLAY), Controls and Display (the settings window's tabs: input.ini, video.ini), Disc check (the
-// extracted files against the known release), Online (a match with another PC: src/netplay.h), Memory cards (the card in each of the two slots) and Debug options (both
+// extracted files against the known release), Netplay (lobbies on the network, a room of up to four PCs: src/netplay.h), Memory cards (the card in each of the two slots) and Debug options (both
 // kept in launcher.ini in the user folder). Mods (the button at the top right): the port's optional features, each on or off
 // with its options (video.ini and launcher.ini), and the texture packs installed in the user folder's mods/.
 #pragma once
@@ -20,7 +20,14 @@ namespace shrek::launcher
         // The card in each memory card slot: a folder under the user folder ("mc0", "mc1", "cards/<name>"), or "none" (the
         // slot is empty).
         std::array<std::string, 2> cards{"mc0", "mc1"};
-        std::string onlineAddress; // the host last joined
+        // Netplay (launcher.ini): the address last joined directly, this player's name in rooms ("": the PC's user name), the
+        // lobby last hosted (its name, its seats, the address shown to friends), the port lobbies are hosted on, and the
+        // input delay in frames (0: from the pings).
+        std::string onlineAddress;
+        std::string playerName, lobbyName, lobbyAddress;
+        int lobbyPlayers = 4;
+        int netPort = 21197;
+        int netDelay = 0;
         // Debug options (launcher.ini).
         bool gameOutput = false;  // the game's printf (--printf)
         bool statsReport = false; // the end-of-run report (SHREK_STATS=1)
