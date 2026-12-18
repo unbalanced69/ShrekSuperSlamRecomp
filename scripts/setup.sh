@@ -13,10 +13,15 @@
 # SHREK_OUT_DIR=<folder>: disc/ and build/ go there instead of beside this script (RecompLauncher's setup step).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Git Bash on Windows: C:/... paths, not /c/...: Git Bash leaves a path alone when it passes it to Python or CMake if a
+# folder in it starts with "~" (C:\Games\~Shrek), and they then find nothing.
+if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -m "$root"); fi
 cd "$root"
 [ $# -eq 1 ] || { echo "usage: scripts/setup.sh <your disc image: .cue, .bin or .iso>" >&2; exit 2; }
 image=$1
+case "$image" in /*) command -v cygpath >/dev/null 2>&1 && image=$(cygpath -m "$image") ;; esac
 out=${SHREK_OUT_DIR:-$root}
+case "$out" in /*) command -v cygpath >/dev/null 2>&1 && out=$(cygpath -m "$out") ;; esac
 
 git config core.hooksPath scripts/hooks 2>/dev/null || true
 

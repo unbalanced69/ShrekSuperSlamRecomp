@@ -10,6 +10,9 @@
 # Writes only into RECOMPLAUNCHER_DATA: disc/ (the files taken from the disc), build/ (the game), build.stamp.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Git Bash on Windows: C:/... paths, not /c/...: Git Bash leaves a path alone when it passes it to Python or CMake if a
+# folder in it starts with "~" (C:\Games\~Shrek), and they then find nothing.
+if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -m "$root"); fi
 cd "$root"
 
 game= ffmpeg=${SHREK_FFMPEG_ROOT:-}
@@ -23,7 +26,7 @@ for a in "$@"; do
 done
 data=${RECOMPLAUNCHER_DATA:-}
 [ -n "$data" ] || { echo "RECOMPLAUNCHER_DATA is not set: this step is run by RecompLauncher. To build by hand: scripts/setup.sh <disc image>"; exit 2; }
-case "$data" in [A-Za-z]:\\*|[A-Za-z]:/*) data=$(cygpath -u "$data") ;; esac
+case "$data" in [A-Za-z]:\\*|[A-Za-z]:/*) data=$(cygpath -m "$data") ;; esac
 [ -n "$game" ] || { echo "wrong-input game No disc image was given. Choose your Shrek SuperSlam disc image."; exit 1; }
 [ -f "$game" ] || { echo "wrong-input game That file can't be read: $game"; exit 1; }
 mkdir -p "$data"

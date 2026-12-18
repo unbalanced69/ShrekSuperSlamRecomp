@@ -49,6 +49,21 @@ pinned releases); `SHREK_APP=0` builds without them (no window).
 
 ## Build
 
+**The easy way (Windows):** download or clone this repository and double-click **`Setup.cmd`**. It:
+
+1. checks for Git for Windows, Python and Visual Studio's C++ Clang tools, and offers to install what is missing
+   (with winget, or by opening its download page);
+2. asks for your disc image in a file window (next time it offers the same one);
+3. finds FFmpeg's development files, or offers to download the LGPL shared build into `ffmpeg\` here (about 90 MB);
+4. builds the game (the first build takes a while; later runs only rebuild what changed);
+5. offers Start menu and desktop shortcuts to the game.
+
+Put the folder somewhere plain, such as `C:\Games\ShrekSuperSlam`: builds in OneDrive or Program Files often fail (Setup
+warns). Run it again after updating the repository. Its options (`-Disc`, `-FFmpeg`, `-Shortcuts yes|no`, `-Jobs`) are at the top
+of `scripts/setup-windows.ps1`.
+
+**By hand**, from Git Bash:
+
 ```sh
 git clone --recurse-submodules <this repository> shrek-superslam-recomp
 cd shrek-superslam-recomp
@@ -218,6 +233,7 @@ folders, `mc0` and `mc1` (Card 1 and Card 2) and `cards/<name>` (one file per ca
 | `port/symbols.txt` | the symbol map: names and addresses of the stripped executable's SDK functions. Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt` |
 | `port/overrides.txt` | addresses of game functions the port replaces |
 | `port/vu1_programs.txt` | where NGL's VU1 microcode is in the executable (offset, size, checksum): no code, only places; pieces not listed are interpreted |
+| `Setup.cmd` | the double-click setup (`scripts/setup-windows.ps1`): tools, disc image, FFmpeg, build, shortcuts |
 | `scripts/setup.sh` | the one-command build; `disc.py` prepares the disc, `toolchain.sh` finds the compiler, `vu1gen.py` translates the VU1 microcode, `buildid.py` makes the version Netplay compares |
 | `recomplauncher.json`, `ShrekSuperSlam.cmd` | RecompLauncher support: the manifest and the start program (`--prepare` runs `scripts/recomplauncher-prepare.sh`); `scripts/package-release.sh` packs a release |
 | `scripts/hooks/` | the pre-commit hook that refuses game data (installed by `setup.sh`) |

@@ -45,6 +45,9 @@ SCPS_*
 /recompdata/
 /.recomplauncher-tmp/
 /generated/
+# FFmpeg as Setup.cmd downloads it (third-party binaries)
+/ffmpeg/
+/ffmpeg-download*
 /gen*/
 # ---- Local working notes ----
 /work/
