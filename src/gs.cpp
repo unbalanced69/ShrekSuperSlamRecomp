@@ -357,6 +357,7 @@ namespace shrek::gs
             {
                 uint8_t image = 0;
                 uint64_t used = 0;
+                uint64_t drawn = 0; // the last frame a draw from an image the GPU holds went into it
             };
             std::map<uint32_t, Aux> aux;
             // The GS's texture cache for draws into the GS memory: a texture as first read since the last TEXFLUSH.
@@ -1145,6 +1146,15 @@ namespace shrek::gs
             uint8_t target = 0;
             if (!toMain)
             {
+                // The GPU's copy of a buffer stands for its GS memory only while the game keeps drawing into it from
+                // images the GPU holds (a glow pass's buffers, every frame). NGL's buffers move as its textures come and
+                // go (each frame while a menu changes), and the page may hold anything then: the character icons it
+                // builds from 8-bit tiles, a menu's textures. So a draw from the GS memory goes there when the copy was
+                // not drawn so since the last frame, or, textured (a glow pass draws none so: its clears are plain),
+                // not this frame. (Widescreen showed it: a glow buffer left at an icon's page, a scroll scrambled.)
+                if (auto it = g->aux.find(fbp);
+                    gpuSource < 0 && it != g->aux.end() && (tme ? it->second.drawn != g->frameSerial : it->second.drawn + 1 < g->frameSerial))
+                    g->aux.erase(it);
                 if (gpuSource < 0 && !auxImage(fbp, false))
                 {
                     flushBatch();
@@ -1152,6 +1162,8 @@ namespace shrek::gs
                     return;
                 }
                 target = auxImage(fbp, true);
+                if (gpuSource >= 0)
+                    g->aux[fbp].drawn = g->frameSerial;
             }
             if (type == 5)
                 for (uint32_t k = 0; k < count; ++k)

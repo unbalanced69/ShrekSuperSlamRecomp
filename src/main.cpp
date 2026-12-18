@@ -6,7 +6,9 @@
 //                [--headless] [--fullscreen] [--no-launcher]
 //
 // In a window the launcher comes first (src/launcher.cpp: controls, display, disc check, debug options, PLAY), unless
-// --no-launcher, SHREK_NO_LAUNCHER=1, a pad script or SHREK_HIDDEN=1 (checks), or RecompLauncher started the game.
+// --no-launcher, SHREK_NO_LAUNCHER=1, a pad script or SHREK_HIDDEN=1 (checks). A start from RecompLauncher opens it too:
+// its Mods, Netplay and Memory cards pages are reached nowhere else (the maintainer's choice, over RecompLauncher's
+// advice to skip a port's own launcher).
 //
 // Defaults come from the environment, then from the build: SHREK_DISC_DIR (the folder scripts/disc.py wrote:
 // SLUS_211.97, disc.txt), SHREK_ISO (else disc.txt's iso= line), SHREK_FRAMES, SHREK_PAD_SCRIPT, SHREK_CARD_DIR,
@@ -160,7 +162,7 @@ int main(int argc, char **argv)
         if (fullscreen)
             bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;
         shrek::launcher::Choices c;
-        if (!netWish.empty() || noLauncher || !opt.padScript.empty() || env("SHREK_HIDDEN") == "1" || bozo::app::recompLauncher().present)
+        if (!netWish.empty() || noLauncher || !opt.padScript.empty() || env("SHREK_HIDDEN") == "1")
             c = shrek::launcher::saved();
         else if (!shrek::launcher::run(discDir, opt.iso, c, session))
             return 0; // the launcher closed without PLAY

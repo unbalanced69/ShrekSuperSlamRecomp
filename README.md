@@ -155,8 +155,9 @@ The launcher comes first. **Home** shows whether your disc's files are ready, wi
   (`video.ini`, `launcher.ini`). **Installed packages** lists the texture packs in the user folder's `mods/` (each a
   folder of `<identity>.png` replacements); **Install texture pack** copies a folder there.
 
-Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script, `SHREK_HIDDEN=1` or a
-start from [RecompLauncher](https://recomplauncher.com) go straight to the game with the saved options. Settings, saves
+Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script or `SHREK_HIDDEN=1` go
+straight to the game with the saved options. A start from [RecompLauncher](https://recomplauncher.com) opens the
+launcher too, in its desktop and Big Picture modes. Settings, saves
 and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`.
 
 Checks of the launcher: `SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page
