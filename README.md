@@ -2,66 +2,86 @@
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-A native Windows build of **DreamWorks Shrek SuperSlam** (PS2, USA, SLUS-21197), made by statically recompiling the
-game's MIPS executable to C++ and linking it against [BozoEngine](https://github.com/TheBozos/BozoEngine)'s runtime. It is
-not an emulator. **No game data is in this repository**: you build it from your own copy of the game.
+A native Windows build of **DreamWorks Shrek SuperSlam (USA, SLUS-21197)** for the PlayStation 2, made by statically
+recompiling the game's EE executable to C++ with [BozoEngine](https://github.com/TheBozos/BozoEngine) and linking it
+against BozoEngine's runtime, which answers the game's library calls natively (no PS2 hardware is emulated).
+
+**You must supply your own copy of the game.** This repository contains no game data, no executables from the disc and
+no code generated from them; everything is rebuilt from your disc image on your machine.
 
 ## Status
 
-Playable, still a work in progress. As of 2026-12-18:
+Playable, still a work in progress (as of 2026-12-18). The launcher opens the game in a window with sound, its movies,
+every front-end menu, Story mode with its cutscenes, and the matches, at a steady 60 frames a second on a fast PC.
 
-- **Runs**: the intro movies, every front-end menu, Story mode with its cutscenes, Melee and the other match types, 3D
-  arenas and characters at a steady 60 frames a second on a fast PC. VIF1, VU0/VU1 microcode and the GS packets are
-  translated natively; the GS translation runs on a thread of its own, so heavy cutscene frames no longer stutter.
-- **Sound**: the disc's SDRDRV runs translated on BozoEngine's libsd and mixer: music, voices and effects.
-- **Saves**: memory cards in both slots (folders of files), chosen in the launcher; four players with a multitap.
-- **Launcher**: a PlayStation-style launcher (Home, Controls, Display, Memory cards, Disc check, Debug), a **Mods** page
-  (Unlock Everything, widescreen and ultrawide, texture packs and upscaling, anti-aliasing, monitor frame rate) and
-  **Netplay**: lobbies found on your network or VPN, rooms of up to four PCs with chat, kick and seat moves (below,
-  "Online play"). Also starts from [RecompLauncher](https://recomplauncher.com).
-- **Not done**: see "Known gaps". Online play is checked with up to four copies on one PC; reports from real matches
-  between PCs are welcome.
+| Area | State |
+|---|---|
+| Recompilation | `SLUS_211.97` recompiles completely; the executable ships without symbols, so `port/symbols.txt` names its SDK functions |
+| Boot | the intro movies, the front end and every menu; Story mode with its cutscenes, Melee and the other match types |
+| Sound | the disc's IOP sound driver (`SDRDRV.IRX`), translated from your disc at build time, on BozoEngine's libsd and mixer: music, voices and effects |
+| Movies | decoded natively (FFmpeg) and shown in the window, with their sound |
+| Graphics | VIF1, VU0 and VU1 microcode and the GS packets translated natively (`src/gs.cpp`, `src/vu1.cpp`); NGL's VU1 programs translated to C++ from your disc at build time, an interpreter for the rest. The GS translation runs on a thread of its own, so heavy cutscene frames do not stutter. Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted (`SHREK_GS_STATS=1`) |
+| Speed | 60 fps in the menus, cutscenes and matches on a fast PC |
+| Input | keyboard and gamepads reach the game as its controllers; four players through the multitap; the launcher's Controls page sets them up |
+| Saves | memory cards in both slots, chosen in the launcher. They are folders of files, not raw `.mcd` card images (emulators cannot read them directly) |
+| Widescreen | 16:9, 16:10, 21:9 and 32:9 from the launcher's Mods page: the game's camera made wider, the HUD kept in shape. Menus whose backdrop is a 3D plane sized for 4:3 keep black corners; online matches are always 4:3 |
+| Netplay | up to four PCs, one player each, on a home network, Radmin VPN or Tailscale: lobbies, rooms with chat, kick and seat moves (see "Netplay" below). Checked with up to four copies on one PC; reports from real matches between PCs are welcome. "Online Netplay" (a lobby server, players anywhere without a VPN) is not built yet |
+| RecompLauncher | `recomplauncher.json`: the launcher checks your disc and builds the game on your PC |
+| Known gaps | VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap) |
 
-## Requirements (Windows)
+## Requirements
 
-- Visual Studio 2022 (Build Tools are enough) with the *C++ Clang tools for Windows* component, or MSYS2 UCRT64 GCC 13+
-  with CMake and Ninja on PATH. `scripts/toolchain.sh` finds either.
-- Git for Windows (its bash runs the scripts), Python 3.8+.
-- FFmpeg development files (shared LGPL build: `include/`, `lib/`, `bin/`) for the movies: set `SHREK_FFMPEG_ROOT`.
-- Your own disc image of Shrek SuperSlam (USA): a 2048-byte `.iso`, or a `.cue`/`.bin`.
+Windows 10/11 with:
+
+- **Git** (Git for Windows, whose Git Bash runs the scripts) and **Python 3.8+**;
+- a C++20 toolchain, CMake 3.20+ and Ninja — either
+  - **Visual Studio 2022** (Build Tools are enough) with *Desktop development with C++* and the
+    *C++ Clang tools for Windows* component (the scripts use its clang++, CMake and Ninja), or
+  - **MSYS2 UCRT64** with GCC 13+, CMake and Ninja on `PATH`;
+
+  `scripts/toolchain.sh` finds either;
+- **FFmpeg** development files for the game's movies: a shared LGPL build with `include/`, `lib/` and `bin/`
+  (its DLLs are copied beside the launcher), unpacked anywhere outside the repository. Point `SHREK_FFMPEG_ROOT` at it;
+- your own disc image of Shrek SuperSlam (USA): a 2048-byte `.iso`, or a `.cue`/`.bin`.
+
+The window's libraries, SDL3 and Dear ImGui, are downloaded the first time the build is configured (BozoEngine's
+pinned releases); `SHREK_APP=0` builds without them (no window).
 
 ## Build
 
 ```sh
-git clone --recurse-submodules <this repo> && cd shrek-superslam-recomp
-SHREK_FFMPEG_ROOT=/path/to/ffmpeg JOBS=8 scripts/setup.sh "/path/to/DreamWorks Shrek - SuperSlam (USA).iso"
+git clone --recurse-submodules <this repository> shrek-superslam-recomp
+cd shrek-superslam-recomp
+SHREK_FFMPEG_ROOT=/path/to/ffmpeg scripts/setup.sh "/path/to/DreamWorks Shrek - SuperSlam (USA).iso"
 ```
 
-`setup.sh` builds the recompiler, extracts `SLUS_211.97` and the IOP modules into `disc/`, checks their SHA-1 against
-the known release (`SHREK_SKIP_VERIFY=1` for another revision; expect breakage), recompiles the executable into
-`build/generated/` and builds `build/shrek-recomp`. A 2048-byte `.iso` is read where it is (recorded in `disc/disc.txt`).
-`JOBS` caps parallel compiles (default: one per 4 GB of RAM; the generated C++ is ~76 MB). The window build fetches
-BozoEngine's pinned SDL3 and Dear ImGui at configure time; `SHREK_APP=0` builds a headless-only launcher.
+`setup.sh` accepts a 2048-byte `.iso` (read where it is, recorded in `disc/disc.txt`), a `.cue` or a `.bin`. It:
 
-## RecompLauncher
+1. fetches BozoEngine (the `ps2recomp` submodule) if needed;
+2. extracts `SLUS_211.97` and the IOP modules into `disc/`, checking their SHA-1s against the known release;
+3. builds the recompiler, recompiles the executable into `build/generated/` (about 76 MB of C++), translates NGL's VU1
+   microcode (listed in `port/vu1_programs.txt`, read by `scripts/vu1gen.py`), and builds `build/shrek-recomp`.
 
-`recomplauncher.json` lets [RecompLauncher](https://recomplauncher.com) set the game up: the player picks their disc
-image and an FFmpeg shared build (win64, LGPL) folder, and its setup step (`ShrekSuperSlam.cmd --prepare`, which runs
-`scripts/recomplauncher-prepare.sh`) builds the game into the launcher's data folder (`recompdata/`: `disc/`, `build/`,
-`user/` for the memory cards, settings and logs). The build needs the same tools as above on the player's PC; it says
-which one is missing. After an update it builds again only when the sources or the disc changed. Play starts
-`ShrekSuperSlam.cmd`, which runs that build (or `build\shrek-recomp.exe` outside the launcher). The port has no
-self-updater. `scripts/package-release.sh v0.1.0` makes the release zip (committed sources only, the two files at its top).
+| Variable | Effect |
+|---|---|
+| `JOBS` | parallel compile jobs (default: one per 4 GB of RAM; the generated C++ is large) |
+| `SHREK_SKIP_VERIFY=1` | accept a disc whose files do not match the known release (expect breakage) |
+| `SHREK_ENGINE_DIR` | build against another BozoEngine tree instead of the submodule |
+| `SHREK_CXX` | the C++ compiler to use (default: `g++` if on `PATH` with CMake and Ninja, else Visual Studio's `clang++`) |
+| `SHREK_FFMPEG_ROOT` | **required**: the FFmpeg folder (see Requirements) |
+| `SHREK_APP=0` | build without the window (headless only) |
 
 ## Run
 
 ```sh
-./shrek.sh                                  # the launcher, then the game in a window (see Controls)
-./shrek.sh --headless --frames 600          # no window, as fast as it runs, then a report
-SHREK_STATS=1 ./shrek.sh --headless --frames 600
+./shrek.sh
 ```
 
-| Option / variable | Meaning |
+opens the launcher, then the game in a window. From Explorer or PowerShell you can also start `build\shrek-recomp.exe`
+directly. Without a window (tests, a quick check), `./shrek.sh --headless --frames 600` runs as fast as it can and exits
+with a report (`SHREK_STATS=1` for more).
+
+| Option / variable | Effect |
 |---|---|
 | `--disc-dir` / `SHREK_DISC_DIR` | folder `setup.sh` wrote (default `disc/`) |
 | `--iso` / `SHREK_ISO` | disc image to stream from (default: `disc.txt`'s `iso=`) |
@@ -98,7 +118,38 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_UNLOCK_ALL=1` | turn on the game's own developer switch that unlocks every arena and character (checks; not saved to the card) |
 | `PS2X_USER_DIR=folder` | use that folder instead of `%APPDATA%\ShrekSuperSlam_Recomp` (tests) |
 
-## Online play
+### The launcher
+
+The launcher comes first. **Home** shows whether your disc's files are ready, with **PLAY**. Its pages:
+
+- **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
+  controllers connected now; Automatic gives player n the nth plugged in.
+- **Display**: window or full screen, resolution, render options (`video.ini`).
+- **Netplay**: lobbies on your network, a room of up to four PCs with chat (below, "Netplay").
+- **Memory cards**: the card in each of the two slots, with its saves and free space, or no card; new cards by name. One
+  card cannot be in both slots: choosing it in the other swaps them. The game loads and saves on slot 1. Kept in
+  `launcher.ini`.
+- **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release, the IOP modules
+  against what setup recorded.
+- **Debug options**: the game's own debug output, the end-of-run report, frame timing and frame captures
+  (`launcher.ini`).
+- **Mods** (the button at the top right): the port's optional features, grouped, each on or off with its options:
+  Unlock Everything (the game's own developer switch; nothing about it goes on the memory card), HD texture packs,
+  texture upscaling and smoothing, sharp pixels, widescreen (16:9, 16:10, 21:9, 32:9: the game's camera made wider, the HUD
+  kept in shape, menus/movies 4:3, online always 4:3; `SHREK_ASPECT` for checks), anti-aliasing, the monitor's frame rate, debug output and frame timing
+  (`video.ini`, `launcher.ini`). **Installed packages** lists the texture packs in the user folder's `mods/` (each a
+  folder of `<identity>.png` replacements); **Install texture pack** copies a folder there.
+
+Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script, `SHREK_HIDDEN=1` or a
+start from [RecompLauncher](https://recomplauncher.com) go straight to the game with the saved options. Settings, saves
+and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`.
+
+Checks of the launcher: `SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page
+(`SHREK_LAUNCHER_MOD=<feature>|packages`: on the Mods page, that one), `SHREK_LAUNCHER_SHOT=file.png` saves its picture and
+closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture
+first (with `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0`, or the real mouse's position wins).
+
+### Netplay
 
 Up to four PCs, one player each, over the internet or at home. Every PC runs the game in step and sends the others only its
 controller. In the launcher: **Netplay**, then **LAN / Direct IP** (the **Online Netplay** card, through a lobby server, is
@@ -124,40 +175,27 @@ not there yet).
   the host to the others). A PC too slow for the game slows everyone. The Pause key does nothing online.
 - If someone leaves or their line drops for 10 seconds, the others are told and the game goes on without them.
 
-## Launcher
+### RecompLauncher
 
-In a window the launcher comes first. **Home** shows whether your disc's files are ready, with **PLAY**. Its pages:
+[RecompLauncher](https://recomplauncher.com) can set the game up and start it (`recomplauncher.json`). It asks for
+your disc image and an FFmpeg shared build (win64, LGPL) folder. Its setup step (`ShrekSuperSlam.cmd --prepare`, which
+runs `scripts/recomplauncher-prepare.sh`) then builds the game on your PC, the same way `scripts/setup.sh` does. This
+needs the same tools as above; it says which one is missing. Everything it writes stays in the launcher's
+`recompdata` folder:
 
-- **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
-  controllers connected now; Automatic gives player n the nth plugged in.
-- **Display**: window or full screen, resolution, render options (`video.ini`).
-- **Netplay**: lobbies on your network, a room of up to four PCs with chat (above, "Online play").
-- **Memory cards**: the card in each of the two slots, with its saves and free space, or no card; new cards by name. One
-  card cannot be in both slots: choosing it in the other swaps them. The game loads and saves on slot 1. Kept in
-  `launcher.ini`.
-- **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release, the IOP modules
-  against what setup recorded.
-- **Debug options**: the game's own debug output, the end-of-run report, frame timing and frame captures
-  (`launcher.ini`).
-- **Mods** (the button at the top right): the port's optional features, grouped, each on or off with its options:
-  Unlock Everything (the game's own developer switch; nothing about it goes on the memory card), HD texture packs,
-  texture upscaling and smoothing, sharp pixels, widescreen (16:9, 16:10, 21:9, 32:9: the game's camera made wider, the HUD
-  kept in shape, menus/movies 4:3, online always 4:3; `SHREK_ASPECT` for checks), anti-aliasing, the monitor's frame rate, debug output and frame timing
-  (`video.ini`, `launcher.ini`). **Installed packages** lists the texture packs in the user folder's `mods/` (each a
-  folder of `<identity>.png` replacements); **Install texture pack** copies a folder there.
+- `disc/`: the files read from your disc.
+- `build/`: the recompiled game.
+- `user/`: memory cards, settings and logs.
 
-Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script, `SHREK_HIDDEN=1` or a
-start from [RecompLauncher](https://recomplauncher.com) go straight to the game with the saved options.
-`SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page (`SHREK_LAUNCHER_MOD=<feature>|packages`: on
-the Mods page, that one), `SHREK_LAUNCHER_SHOT=file.png` saves its picture and closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses
-PLAY, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture first (checks; with `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0`,
-or the real mouse's position wins).
+After an update it builds again only when the sources or the disc changed. Play starts `ShrekSuperSlam.cmd`, which
+runs that build (or `build\shrek-recomp.exe` outside the launcher). The port has no self-updater. The release zip
+(`scripts/package-release.sh v0.1.0`) holds only committed sources: no game data and no code made from the disc.
 
-## Controls
+### In the window
 
-| Keyboard | PS2 controller |
+| Key | Controller |
 |---|---|
-| Arrow keys or W A S D | D-pad |
+| Arrows / WASD | D-pad |
 | X or Space, C or Esc, Z, V | Cross, Circle, Square, Triangle |
 | Q, E, Left Shift, Right Shift | L1, R1, L2, R2 |
 | Enter, Tab | Start, Select |
@@ -166,43 +204,38 @@ A gamepad works as player 1's controller as soon as it is plugged in; a second o
 **Alt+Enter** switches full screen, **F2** opens the settings (controls, video), **F12** saves a screenshot, **Pause**
 pauses, and the backquote key held fast-forwards. Esc is Circle (back in the menus); closing the window ends the game.
 
-Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launcher.ini` too): the memory cards as folders, `mc0` and `mc1`
-(Card 1 and Card 2) and `cards/<name>` (one file per card file), the bindings in `input.ini` (which gamepad plays which player: `[player1] gamepad = 1`),
-the video settings in `video.ini`.
+Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launcher.ini` too): the memory cards as
+folders, `mc0` and `mc1` (Card 1 and Card 2) and `cards/<name>` (one file per card file), the bindings in `input.ini`
+(which gamepad plays which player: `[player1] gamepad = 1`), the video settings in `video.ini`.
 
-## How it fits together
+## Repository layout
 
-- `ps2recomp/` — BozoEngine, pinned on the branch `feature/shrek-superslam-support`.
-- `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
-  Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
-- `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
-- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), VIF0's microcode uploads, a VU
-  interpreter (VU1, and NGL's and Havok's VU0 programs; pipeline stalls, flag, Q and P timing modelled by cycle) and the GS translator, taken
-  from the Kung Fu Fighting port (the VU interpreter's origin is in `THIRD_PARTY.md`).
-- `src/launcher.cpp` — the launcher, adapted from the Kung Fu Fighting port's: its pages, the Mods page and Netplay.
-- `src/netplay.cpp` — online play: lobbies found by broadcast, the room (TCP), the match in lockstep (UDP, through the
-  host), checksums of the game's memory.
-- `scripts/vu1gen.py`, `port/vu1_programs.txt` — NGL's VU1 microcode, translated to C++ at build time from your copy
-  of the executable (the list holds only places and checksums); pieces not listed are interpreted.
-- `src/display.cpp` — the window's frame: the GS translator's picture published, the game held to 60 frames a second.
-- `src/sound.cpp` — the disc's SDRDRV.IRX, translated to C++ at build time, on BozoEngine's native libsd.
-- Generated code is never edited or committed: fixes go into the symbol map, the port, or the engine.
-
-## Known gaps
-
-- Off-screen draws into the GS memory are sprites only (all NGL's menus use); others are skipped and counted
-  (`SHREK_GS_STATS=1`).
-- Memory cards are folders of files, not raw `.mcd` card images (emulators cannot read them directly).
-- VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
-- Widescreen: menus whose backdrop is a 3D plane sized for 4:3 keep black corners; online matches are always 4:3.
-- Netplay's "Online Netplay" (a lobby server, players anywhere without a VPN) is not built yet.
+| Path | What |
+|---|---|
+| `ps2recomp/` | BozoEngine, a git submodule pinned to this game's branch (`feature/shrek-superslam-support`) of the fork [unbalanced69/BozoEngine](https://github.com/unbalanced69/BozoEngine) |
+| `CMakeLists.txt` | recompiles the executable at build time and builds the launcher |
+| `src/` | `launcher.cpp` (the launcher, adapted from the Kung Fu Fighting port's: its pages, the Mods page and Netplay), `netplay.cpp` (lobbies found by broadcast, the room over TCP, the match in lockstep over UDP through the host, checksums of the game's memory), `port.cpp` (the port's replacements of game functions: NGL's flip ends each frame), `gs.cpp` and `vu1.cpp` (VIF1 with NGL's interrupt handshake, VIF0's microcode uploads, a VU interpreter for VU1 and NGL's and Havok's VU0 programs with pipeline stalls and flag, Q and P timing modelled by cycle, and the GS translator, taken from the Kung Fu Fighting port), `display.cpp` (the window's frame, the game held to 60 frames a second), `sound.cpp` (the disc's `SDRDRV.IRX`, translated at build time, on BozoEngine's native libsd) |
+| `port/symbols.txt` | the symbol map: names and addresses of the stripped executable's SDK functions. Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt` |
+| `port/overrides.txt` | addresses of game functions the port replaces |
+| `port/vu1_programs.txt` | where NGL's VU1 microcode is in the executable (offset, size, checksum): no code, only places; pieces not listed are interpreted |
+| `scripts/setup.sh` | the one-command build; `disc.py` prepares the disc, `toolchain.sh` finds the compiler, `vu1gen.py` translates the VU1 microcode, `buildid.py` makes the version Netplay compares |
+| `recomplauncher.json`, `ShrekSuperSlam.cmd` | RecompLauncher support: the manifest and the start program (`--prepare` runs `scripts/recomplauncher-prepare.sh`); `scripts/package-release.sh` packs a release |
+| `scripts/hooks/` | the pre-commit hook that refuses game data (installed by `setup.sh`) |
+| `AGENTS.md` | how to work on this repository (for people and AI coding agents): the rules, the build, where things are |
 
 ## Contributing
 
-Install the hook that refuses game data: `git config core.hooksPath scripts/hooks` (`setup.sh` does it). Never commit
-anything from `disc/`, `build/` or `work/`, nor images, executables, modules, saves or captures.
+- Never commit game data or generated code: `disc/`, `build*/`, `generated/` and `work/` are ignored, and the
+  pre-commit hook (`git config core.hooksPath scripts/hooks`; `setup.sh` does it) refuses disc images, PS2 executables
+  and modules, images, saves and captures.
+- Never hand-edit generated code. Fix the symbol map, the port (`src/`, `port/`), or BozoEngine (on its branch, then
+  update the submodule pointer here), so the fix is general.
 
 ## Legal
 
-Not affiliated with or endorsed by DreamWorks, Activision or Shaba Games. Shrek SuperSlam is their property. This
-repository contains no game code or data; you must supply your own legally obtained copy of the game.
+This project is not affiliated with, endorsed or sponsored by DreamWorks, Activision or Shaba Games, or by Sony
+Interactive Entertainment. Shrek SuperSlam is their property; "PlayStation" is a trademark of Sony Interactive
+Entertainment. No copyrighted game content is distributed here: you must own the game and use your own legally obtained
+disc image. `src/vu1.cpp` is adapted from [Shinobido_WOTN_Recomp](https://github.com/TheBozos/Shinobido_WOTN_Recomp),
+MIT licence, copyright (c) 2026 The Bozos (boubou666, Arzaroth) and Shinobido_WOTN_Recomp contributors; its notice is
+in `THIRD_PARTY.md`.
