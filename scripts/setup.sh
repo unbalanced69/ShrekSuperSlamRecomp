@@ -10,11 +10,13 @@
 #    with JOBS parallel jobs (default: one per 4 GB of RAM; the generated C++ is large);
 # 4. records the image's path (disc/disc.txt); the launcher reads that image at run time.
 # Nothing it writes is tracked by git: disc/ and build/ are ignored, and scripts/hooks refuses game data.
+# SHREK_OUT_DIR=<folder>: disc/ and build/ go there instead of beside this script (RecompLauncher's setup step).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 [ $# -eq 1 ] || { echo "usage: scripts/setup.sh <your disc image: .cue, .bin or .iso>" >&2; exit 2; }
 image=$1
+out=${SHREK_OUT_DIR:-$root}
 
 git config core.hooksPath scripts/hooks 2>/dev/null || true
 
@@ -33,7 +35,7 @@ for p in ${SHREK_PYTHON:-} python3 python py; do
   fi
 done
 [ -n "$python" ] || { echo "setup: Python 3.8+ is needed (or set SHREK_PYTHON)" >&2; exit 1; }
-"$python" -I scripts/disc.py "$image" disc
+[ "${SHREK_DISC_READY:-}" = 1 ] || "$python" -I scripts/disc.py "$image" "$out/disc" # 1: already extracted there
 
 # shellcheck source=toolchain.sh
 . scripts/toolchain.sh
@@ -56,7 +58,7 @@ case "$SHREK_CXX" in
   *g++*) cc=${SHREK_CXX%g++*}gcc${SHREK_CXX##*g++} ;;
   *) cc= ;;
 esac
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$SHREK_CXX" ${cc:+-DCMAKE_C_COMPILER="$cc"} \
-  -DSHREK_FFMPEG_ROOT="${SHREK_FFMPEG_ROOT:-$root/../../tools/ffmpeg}" -DSHREK_APP="$([ "$app" = 0 ] && echo OFF || echo ON)" -DSHREK_ENGINE_DIR="$engine"
-cmake --build build --target shrek-recomp -j "$JOBS"
+cmake -S . -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$SHREK_CXX" ${cc:+-DCMAKE_C_COMPILER="$cc"} \
+  -DSHREK_FFMPEG_ROOT="${SHREK_FFMPEG_ROOT:-$root/../../tools/ffmpeg}" -DSHREK_APP="$([ "$app" = 0 ] && echo OFF || echo ON)" -DSHREK_ENGINE_DIR="$engine" ${SHREK_OUT_DIR:+-DSHREK_DISC_DIR="$out/disc"}
+cmake --build "$out/build" --target shrek-recomp -j "$JOBS"
 echo "setup: done. Run: ./shrek.sh   (no window: ./shrek.sh --headless --frames 600)"

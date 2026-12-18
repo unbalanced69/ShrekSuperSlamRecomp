@@ -1,0 +1,124 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Shrek SuperSlam Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image of Shrek SuperSlam (USA, SLUS-21197): .iso, or .bin/.cue",
+      "formats": [{ "type": "file", "extensions": ["iso", "bin", "cue"] }],
+      "check": { "ids": ["SLUS-21197"] }
+    },
+    {
+      "id": "ffmpeg",
+      "label": "FFmpeg development files (a win64 LGPL shared build)",
+      "help": "Unzip an ffmpeg-...-win64-lgpl-shared download and pick its folder. The intro movies are built with it.",
+      "role": "other",
+      "formats": [{ "type": "folder" }]
+    }
+  ],
+  "start": {
+    "program": ["ShrekSuperSlam.cmd"],
+    "env": { "PS2X_USER_DIR": "{data}/user" }
+  },
+  "prepare": {
+    "program": ["ShrekSuperSlam.cmd"],
+    "args": ["--prepare", "--game={input:game}", "--ffmpeg={input:ffmpeg}"],
+    "label": "Building the game from your disc (needs Visual Studio's C++ Clang tools, Git and Python)",
+    "done": ["{data}/build.stamp", "{data}/build/shrek-recomp.exe"]
+  },
+  "system": {
+    "windows": { "version": "10" }
+  },
+  "saves": ["{data}/user/mc0", "{data}/user/mc1", "{data}/user/input.ini"],
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/user/video.ini" }]
+    }
+  ],
+  "groups": [{ "id": "Advanced", "advanced": true }],
+  "settings": [
+    {
+      "id": "window", "label": "Window", "group": "Video",
+      "help": "A window, the whole screen without borders, or exclusive full screen.",
+      "choices": [
+        { "label": "Window", "set": { "video/mode": "windowed" } },
+        { "label": "Borderless", "set": { "video/mode": "borderless" } },
+        { "label": "Full screen", "set": { "video/mode": "fullscreen" } }
+      ],
+      "defaults": { "video/mode": "windowed" }
+    },
+    {
+      "id": "scale", "label": "3D resolution", "group": "Video",
+      "help": "The 3D drawn at this many times the window's size each way. Higher is sharper and slower.",
+      "choices": [
+        { "label": "1x", "set": { "video/render_scale": "1" } },
+        { "label": "2x", "set": { "video/render_scale": "2" } },
+        { "label": "3x", "set": { "video/render_scale": "3" } },
+        { "label": "4x", "set": { "video/render_scale": "4" } }
+      ],
+      "defaults": { "video/render_scale": "1" }
+    },
+    {
+      "id": "frames", "label": "Frame rate", "group": "Video",
+      "help": "Game shows each of the game's 60 frames once. Monitor fills a faster monitor's refreshes with frames drawn in between, one frame later.",
+      "choices": [
+        { "label": "Game (60)", "set": { "video/frame_rate": "game" } },
+        { "label": "Monitor", "set": { "video/frame_rate": "monitor" } }
+      ],
+      "defaults": { "video/frame_rate": "game" }
+    },
+    {
+      "id": "aa", "label": "Anti-aliasing", "group": "Video",
+      "help": "Smooths the 3D's edges.",
+      "choices": [
+        { "label": "Off", "set": { "video/anti_aliasing": "off" } },
+        { "label": "2x", "set": { "video/anti_aliasing": "2x" } },
+        { "label": "4x", "set": { "video/anti_aliasing": "4x" } },
+        { "label": "8x", "set": { "video/anti_aliasing": "8x" } }
+      ],
+      "defaults": { "video/anti_aliasing": "off" }
+    },
+    {
+      "id": "smoothing", "label": "Texture smoothing", "group": "Video",
+      "help": "Off samples textures as the PS2 does. Trilinear and anisotropic stop distant textures shimmering.",
+      "choices": [
+        { "label": "Off", "set": { "video/texture_smoothing": "off" } },
+        { "label": "Trilinear", "set": { "video/texture_smoothing": "trilinear" } },
+        { "label": "16x anisotropic", "set": { "video/texture_smoothing": "16x" } }
+      ],
+      "defaults": { "video/texture_smoothing": "off" }
+    },
+    {
+      "id": "background", "label": "Pause in background", "group": "Advanced",
+      "help": "Holds the game while another window is in front.",
+      "choices": [
+        { "label": "On", "set": { "video/pause_in_background": "on" } },
+        { "label": "Off", "set": { "video/pause_in_background": "off" } }
+      ],
+      "defaults": { "video/pause_in_background": "off" }
+    },
+    {
+      "id": "launcher", "label": "Start with", "group": "Start", "in": "args",
+      "help": "The port's own start screen picks memory cards and sets up online play. Skip it to go straight into the game.",
+      "choices": [
+        { "label": "The port's start screen", "args": [] },
+        { "label": "Straight into the game", "args": ["--no-launcher"] }
+      ]
+    }
+  ],
+  "folders": {
+    "saves": [{ "path": "{data}/user" }],
+    "logs": [{ "path": "{data}/user/logs" }],
+    "game": [{ "path": "{data}/build" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Memory Cards and Settings", "help": "The two memory cards, controls and video settings.", "open": "saves" },
+    { "id": "logs", "label": "Logs", "open": "logs" }
+  ],
+  "exit_codes": {
+    "3": "The game isn't built yet. Set it up again on the game's page."
+  }
+}

@@ -41,6 +41,9 @@ SCPS_*
 *.state
 # ---- Build output and generated code (made from the disc) ----
 /build*/
+# RecompLauncher's data and temp folders (a build added to it from this folder)
+/recompdata/
+/.recomplauncher-tmp/
 /generated/
 /gen*/
 # ---- Local working notes ----
@@ -58,3 +61,5 @@ SCPS_*
 STRIDENT.BIN
 SKU.INI
 SYSTEM.CNF
+# Python caches
+__pycache__/
