@@ -16,12 +16,14 @@
 #include "bozo/port.h"
 
 #include "display.h"
+#include "port.h"
 #include "gs.h"
 #include "sound.h"
 #include "shrek_functions.h"
 
 #if SHREK_APP
 #include "launcher.h"
+#include "netplay.h"
 
 #include "bozo/app/app.h"
 #include "bozo/app/recomp_launcher.h"
@@ -33,6 +35,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +43,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -124,6 +128,8 @@ int main(int argc, char **argv)
     opt.elf = (dir / "SLUS_211.97").string();
     opt.iso = iso.empty() ? recordedIso(dir) : iso;
     opt.symbolMap = SHREK_SYMBOL_MAP;
+    for (size_t i = 0; i < opt.playerScripts.size(); ++i) // players 2-4, for checks: SHREK_PAD2_SCRIPT...
+        opt.playerScripts[i] = env(("SHREK_PAD" + std::to_string(i + 2) + "_SCRIPT").c_str());
     opt.advanceLibrariesWhileStalled = true;
     // In a window the game runs on the host's clock: its frames held to 60 a second (src/display.cpp), the EE clock
     // charged when it falls behind (so the sound keeps real time through a slow frame).
@@ -134,7 +140,14 @@ int main(int argc, char **argv)
     bool statsReport = env("SHREK_STATS") == "1";
     bool windowStats = env("SHREK_WINDOW_STATS") == "1";
     std::string captures = env("SHREK_CAPTURE"), captureDir = env("SHREK_CAPTURE_DIR");
+    // SHREK_CARD1 / SHREK_CARD2: the folder of the card in that slot, or "none" (over the launcher's choice, and for
+    // checks, which otherwise have two fresh cards in memory).
+    std::array<std::string, 2> cards{env("SHREK_CARD1"), env("SHREK_CARD2")};
 #if SHREK_APP
+    // Online play: met in the launcher, or with SHREK_NET=host / SHREK_NET=join:ADDRESS (no launcher).
+    shrek::net::Session session;
+    bool online = false;
+    const std::string netWish = env("SHREK_NET");
     bozo::app::Identity id;
     id.title = "Shrek SuperSlam";
     id.folder = "ShrekSuperSlam_Recomp"; // %APPDATA%\ShrekSuperSlam_Recomp: input.ini, video.ini, launcher.ini, mc0/mc1, logs
@@ -147,13 +160,51 @@ int main(int argc, char **argv)
         if (fullscreen)
             bozo::app::video::edited().mode = bozo::app::video::WindowMode::Fullscreen;
         shrek::launcher::Choices c;
-        if (noLauncher || !opt.padScript.empty() || env("SHREK_HIDDEN") == "1" || bozo::app::recompLauncher().present)
+        if (!netWish.empty() || noLauncher || !opt.padScript.empty() || env("SHREK_HIDDEN") == "1" || bozo::app::recompLauncher().present)
             c = shrek::launcher::saved();
-        else if (!shrek::launcher::run(discDir, opt.iso, c))
+        else if (!shrek::launcher::run(discDir, opt.iso, c, session))
             return 0; // the launcher closed without PLAY
         opt.printGameOutput = opt.printGameOutput || c.gameOutput;
         statsReport = statsReport || c.statsReport;
         windowStats = windowStats || c.windowStats;
+        if (c.unlockAll)
+            shrek::port::unlockAll(true); // the launcher's Mods page
+        // Widescreen (the Mods page; SHREK_ASPECT=16:9|16:10|21:9|32:9 over it, checks): the window shows each picture
+        // at the shape the port says (4:3 for the game's 2D-only pictures).
+        shrek::port::setAspect(shrek::launcher::aspectValue(env("SHREK_ASPECT").empty() ? c.aspect : env("SHREK_ASPECT")));
+        shrek::port::onShowAspect(&bozo::app::setPictureAspect);
+        // The launcher's cards when playing (saves kept between runs); --card-dir and a pad script (a check) go without.
+        if (const std::filesystem::path &user = bozo::app::userDirectory(); opt.cardDir.empty() && opt.padScript.empty() && !user.empty())
+            for (size_t p = 0; p < cards.size(); ++p)
+                if (cards[p].empty())
+                    cards[p] = shrek::launcher::cardFolders(c)[p];
+        if (!netWish.empty())
+        {
+            shrek::net::Setup setup;
+            setup.cards = {cards[0].empty() ? "none" : cards[0], cards[1].empty() ? "none" : cards[1]};
+            setup.folder = (bozo::app::userDirectory() / "online").string();
+            setup.unlockAll = env("SHREK_UNLOCK_ALL") == "1" || c.unlockAll;
+            setup.delay = static_cast<uint32_t>(std::strtoul(env("SHREK_NET_DELAY", "0").c_str(), nullptr, 0));
+            if (netWish.rfind("join:", 0) == 0)
+                session.join(netWish.substr(5), setup);
+            else
+                session.host(setup);
+            while (session.phase() == shrek::net::Phase::Working)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (session.phase() != shrek::net::Phase::Ready)
+                return 1;
+        }
+        online = session.phase() == shrek::net::Phase::Ready;
+        if (online)
+        {
+            opt.lockstep = true;
+            opt.cardDir.clear();
+            cards = {session.card(0), session.card(1)};
+            shrek::port::unlockAll(session.unlockAll());
+            // The camera's shape moves its framing (it zooms to keep the fighters in view), so the game would play
+            // differently on two PCs with different shapes: online matches are 4:3.
+            shrek::port::setAspect(0.0f);
+        }
         if (captures.empty())
             captures = c.captures;
         if (captureDir.empty())
@@ -187,9 +238,18 @@ int main(int argc, char **argv)
     // NVL (the movie player) feeds the IPU itself, 256 KB of an .M2V file a channel 4 transfer from its Nodata callback,
     // paces itself and reads libmpeg's SDK results: the native decoder takes the IPU's input (libraries.md section 9).
     host.libraries().mpegOptions.ipuInput = true;
+    // Disc reads take the PC's time, not a PS2 drive's: charged to the thread that asks, NVL's 256 KB reads stopped every
+    // movie for three fields twice a second (the picture held, the sound dry), and loads froze it for longer.
+    host.libraries().cd.driveTime = false;
     host.libraries().mpegOptions.referenceLayout = false;
     host.libraries().mpegOptions.paced = false;
     host.libraries().mpegOptions.sdkNodata = true;
+    // The memory cards: each slot's own folder or none, else --card-dir's, else fresh cards in memory.
+    for (size_t p = 0; p < cards.size(); ++p)
+        if (cards[p] == "none")
+            host.libraries().mc.inserted[p] = false;
+        else
+            host.libraries().mc.portDirectory[p] = cards[p];
     // The IOP's sound: SDRDRV translated, on the native libsd and mixer (src/sound.cpp).
     shrek::Sound sound(host.libraries());
     // SHREK_AUDIO_DUMP=file: the mixer's output, also written there (raw 48 kHz stereo 16-bit; headless too).
@@ -231,16 +291,24 @@ int main(int argc, char **argv)
 #if SHREK_APP
     if (!headless)
     {
-        // The memory cards: the user folder's mc0 and mc1 when playing (saves kept between runs); a run with a pad
-        // script (a check) keeps fresh cards in memory unless --card-dir / SHREK_CARD_DIR names a folder.
-        if (opt.cardDir.empty() && opt.padScript.empty() && !bozo::app::userDirectory().empty())
-            host.libraries().mc.hostDirectory = bozo::app::userDirectory().string();
-        shrek::display::start();
+        shrek::display::start(online);
         // The PC's keyboard and gamepads as the controllers (input.ini), unless a pad script plays player 1.
         bozo::app::DevicePad pad;
         if (opt.padScript.empty())
             host.libraries().pad.input = &pad;
+        if (online)
+        {
+            session.begin(host.libraries().pad.input, d.runtime().memory.flat(), 32u << 20, [](const std::string &m) { bozo::app::notify(m); });
+            host.libraries().pad.input = &session;
+            host.onFrame = [&session](uint64_t frame, const R5900Context *) { session.frameEnded(frame + 1); };
+        }
+        else
+            host.onFrame = [&host](uint64_t, const R5900Context *) { host.setHostTimeScale(shrek::display::clockScale()); };
         bozo::app::AudioOptions audioOptions;
+        // A movie is 30 pictures a second and its sound comes a picture at a time, 33 ms of it: the usual 32 ms queue ran
+        // dry between two of them.
+        audioOptions.latencyMs = 64.0;
+        audioOptions.maxQueueMs = 140.0;
         audioOptions.stats = windowStats; // the sound queue's state every 2 s too
         bozo::app::AudioDevice audio(audioOptions);
         if (!audio.open())
@@ -269,9 +337,13 @@ int main(int argc, char **argv)
         bozo::app::Game game;
         game.run = [&] {
             frames = host.run();
+            shrek::gs::stop(); // the translation's thread done before the window and the renderer go
             return 0;
         };
-        game.stop = [&host] { host.requestStop(); };
+        game.stop = [&host, &session] {
+            host.requestStop();
+            session.stop();
+        };
         game.framesEnded = [&host] { return host.framesEnded(); };
         if (bozo::app::runWindow(w, game, &pad) == 3)
         {
@@ -279,6 +351,7 @@ int main(int argc, char **argv)
             return 1;
         }
         host.libraries().pad.input = nullptr;
+        session.end();
         audio.close();
     }
     else
@@ -310,6 +383,7 @@ int main(int argc, char **argv)
         for (const auto &[count, name] : byName)
             std::fprintf(stderr, "shrek-recomp: library %-28s x%llu\n", name, static_cast<unsigned long long>(count));
     }
+    shrek::gs::stop();
     if (const std::string gsReport = shrek::gs::statsReport(); !gsReport.empty())
         std::fputs(gsReport.c_str(), stderr);
     std::fprintf(stderr, "shrek-recomp: %llu frames in %.2f s; end: %s\n", static_cast<unsigned long long>(frames), secs,

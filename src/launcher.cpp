@@ -1,9 +1,12 @@
 // The launcher (src/launcher.h), adapted from the Kung Fu Fighting port's.
 #include "launcher.h"
 
+#include "netplay.h"
+
 #include "bozo/app/app.h"
 #include "bozo/app/panel.h"
 #include "bozo/app/png.h"
+#include "bozo/app/video_settings.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -16,7 +19,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <cctype>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <vector>
 
@@ -149,6 +155,149 @@ namespace shrek::launcher
             return user.empty() ? std::filesystem::path("launcher.ini") : user / "launcher.ini";
         }
 
+        // ---- Memory cards: folders under the user folder --------------------------------------------------------------
+        // mc0 and mc1 are the two there have always been; more are made in cards/, each by its name.
+        constexpr const char *kNoCard = "none";
+
+        std::filesystem::path cardFolder(const std::string &card)
+        {
+            const std::filesystem::path &user = bozo::app::userDirectory();
+            return user.empty() ? std::filesystem::path(card) : user / card;
+        }
+
+        // Letters, digits, spaces, - and _: a name every file system takes, spaces not at its ends.
+        bool goodCardName(const std::string &name)
+        {
+            return !name.empty() && name.size() <= 24 && name.front() != ' ' && name.back() != ' ' &&
+                   std::all_of(name.begin(), name.end(), [](char ch) {
+                       return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' ' || ch == '-' || ch == '_';
+                   });
+        }
+
+        bool goodCard(const std::string &card)
+        {
+            return card == kNoCard || card == "mc0" || card == "mc1" || (card.rfind("cards/", 0) == 0 && goodCardName(card.substr(6)));
+        }
+
+        std::string cardName(const std::string &card)
+        {
+            return card == kNoCard ? "No card" : card == "mc0" ? "Card 1" : card == "mc1" ? "Card 2" : card.substr(6);
+        }
+
+        struct Save
+        {
+            std::string title; // icon.sys's, else the folder's name
+            uint32_t kilobytes = 0;
+        };
+        struct Card
+        {
+            std::string id; // Choices::cards
+            std::vector<Save> saves;
+            uint32_t usedKilobytes = 0;
+        };
+        constexpr uint32_t kCardKilobytes = 8192;
+
+        // icon.sys ("PS2D"): the save's title at 0xC0, 68 bytes of Shift-JIS, in practice full-width Latin letters, digits
+        // and spaces; its second line starts at the byte offset at 6. Empty when there is something else in it.
+        std::string saveTitle(const std::filesystem::path &folder)
+        {
+            std::ifstream in(folder / "icon.sys", std::ios::binary);
+            std::array<uint8_t, 0xC0 + 68> d{};
+            if (!in.read(reinterpret_cast<char *>(d.data()), d.size()) || std::memcmp(d.data(), "PS2D", 4) != 0)
+                return {};
+            const size_t second = d[6] | d[7] << 8;
+            std::string out;
+            for (size_t i = 0; i < 68 && d[0xC0 + i];)
+            {
+                const uint8_t a = d[0xC0 + i], b = i + 1 < 68 ? d[0xC0 + i + 1] : 0;
+                if (i && i == second && !out.empty() && out.back() != ' ')
+                    out += ' ';
+                if (a >= 0x20 && a < 0x7F)
+                {
+                    out += static_cast<char>(a);
+                    ++i;
+                    continue;
+                }
+                if (a == 0x82 && b >= 0x4F && b <= 0x58) out += static_cast<char>('0' + b - 0x4F);
+                else if (a == 0x82 && b >= 0x60 && b <= 0x79) out += static_cast<char>('A' + b - 0x60);
+                else if (a == 0x82 && b >= 0x81 && b <= 0x9A) out += static_cast<char>('a' + b - 0x81);
+                else if (a == 0x81 && b == 0x40) out += ' ';
+                else if (a == 0x81 && b == 0x44) out += '.';
+                else if (a == 0x81 && b == 0x46) out += ':';
+                else if (a == 0x81 && (b == 0x5B || b == 0x5D || b == 0x7C)) out += '-';
+                else if (a == 0x81 && b == 0x66) out += '\'';
+                else return {};
+                i += 2;
+            }
+            return out;
+        }
+
+        Card readCard(const std::string &id)
+        {
+            namespace fs = std::filesystem;
+            Card c;
+            c.id = id;
+            std::error_code ec;
+            for (fs::directory_iterator it(cardFolder(id), ec), end; !ec && it != end; it.increment(ec))
+            {
+                Save s;
+                std::error_code each;
+                const auto add = [&](const fs::path &file) { s.kilobytes += static_cast<uint32_t>((fs::file_size(file, each) + 1023) / 1024); };
+                if (it->is_directory(each))
+                {
+                    s.kilobytes = 1;
+                    s.title = saveTitle(it->path());
+                    for (fs::directory_iterator f(it->path(), each), last; !each && f != last; f.increment(each))
+                        if (std::error_code kind; f->is_regular_file(kind))
+                            add(f->path());
+                }
+                else
+                    add(it->path());
+                if (s.title.empty())
+                {
+                    const auto name = it->path().filename().u8string();
+                    s.title.assign(name.begin(), name.end());
+                }
+                c.usedKilobytes += s.kilobytes;
+                c.saves.push_back(std::move(s));
+            }
+            std::sort(c.saves.begin(), c.saves.end(), [](const Save &a, const Save &b) { return a.title < b.title; });
+            return c;
+        }
+
+        // Every card there is, the two first ones first; a chosen one whose folder is gone is listed too (empty).
+        std::vector<Card> readCards(const Choices &choices)
+        {
+            namespace fs = std::filesystem;
+            std::vector<std::string> ids;
+            std::error_code ec;
+            for (fs::directory_iterator it(cardFolder("cards"), ec), end; !ec && it != end; it.increment(ec))
+            {
+                std::error_code kind;
+                const auto name = it->path().filename().u8string();
+                const std::string id = "cards/" + std::string(name.begin(), name.end());
+                if (it->is_directory(kind) && goodCard(id))
+                    ids.push_back(id);
+            }
+            for (const std::string &c : choices.cards)
+                if (c.rfind("cards/", 0) == 0 && std::find(ids.begin(), ids.end(), c) == ids.end())
+                    ids.push_back(c);
+            std::sort(ids.begin(), ids.end());
+            ids.insert(ids.begin(), {"mc0", "mc1"});
+            std::vector<Card> cards;
+            for (const std::string &id : ids)
+                cards.push_back(readCard(id));
+            return cards;
+        }
+
+        // A card into a slot. One card cannot be in both: the other slot then gets the card this one had.
+        void insertCard(Choices &choices, size_t slot, const std::string &card)
+        {
+            if (card != kNoCard && choices.cards[1 - slot] == card)
+                choices.cards[1 - slot] = choices.cards[slot];
+            choices.cards[slot] = card;
+        }
+
         Choices load()
         {
             Choices c;
@@ -169,19 +318,34 @@ namespace shrek::launcher
                     c.captures = value;
                 else if (key == "capture_dir")
                     c.captureDir = value;
+                else if (key == "online_address")
+                    c.onlineAddress = value;
+                else if (key == "unlock_all")
+                    c.unlockAll = value == "1";
+                else if (key == "aspect" && (value == "4:3" || aspectValue(value) > 0.0f))
+                    c.aspect = value;
+                else if ((key == "card1" || key == "card2") && goodCard(value))
+                    c.cards[key == "card2"] = value;
             }
+            if (c.cards[0] == c.cards[1])
+                c.cards[1] = kNoCard;
             return c;
         }
 
         bool save(const Choices &c)
         {
             std::ofstream out(iniPath());
-            out << "# Shrek SuperSlam's launcher: debug options\n"
+            out << "# Shrek SuperSlam's launcher: the memory cards in the two slots, the host last joined, debug options\n"
+                << "card1=" << c.cards[0] << "\n"
+                << "card2=" << c.cards[1] << "\n"
+                << "online_address=" << c.onlineAddress << "\n"
                 << "game_output=" << (c.gameOutput ? 1 : 0) << "\n"
                 << "stats_report=" << (c.statsReport ? 1 : 0) << "\n"
                 << "window_stats=" << (c.windowStats ? 1 : 0) << "\n"
                 << "captures=" << c.captures << "\n"
-                << "capture_dir=" << c.captureDir << "\n";
+                << "capture_dir=" << c.captureDir << "\n"
+                << "unlock_all=" << (c.unlockAll ? 1 : 0) << "\n"
+                << "aspect=" << c.aspect << "\n";
             return static_cast<bool>(out);
         }
 
@@ -301,7 +465,155 @@ namespace shrek::launcher
             return pressed;
         }
 
-        enum class Page { Home, Controls, Display, Disc, Debug };
+        // ---- Mods: texture packs installed in the user folder's mods/ (each a folder of <identity>.png replacements) ----
+        struct ModPackage
+        {
+            std::string name;
+            std::filesystem::path folder;
+            size_t pictures = 0;
+        };
+
+        std::filesystem::path modsFolder() { return bozo::app::userDirectory() / "mods"; }
+
+        std::vector<ModPackage> readPackages()
+        {
+            std::vector<ModPackage> packages;
+            std::error_code ec;
+            for (const auto &entry : std::filesystem::directory_iterator(modsFolder(), ec))
+            {
+                if (!entry.is_directory(ec))
+                    continue;
+                ModPackage p{entry.path().filename().string(), entry.path(), 0};
+                for (auto it = std::filesystem::recursive_directory_iterator(entry.path(), ec);
+                     !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+                {
+                    std::string ext = it->path().extension().string();
+                    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (ext == ".png")
+                        ++p.pictures;
+                }
+                packages.push_back(std::move(p));
+            }
+            std::sort(packages.begin(), packages.end(), [](const ModPackage &a, const ModPackage &b) { return a.name < b.name; });
+            return packages;
+        }
+
+        // A folder the player picked, copied into mods/ under its own name (an older copy replaced).
+        std::string installPackage(const std::filesystem::path &from)
+        {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(from, ec))
+                return "Not a folder: " + from.string();
+            const std::filesystem::path to = modsFolder() / from.filename();
+            if (std::filesystem::equivalent(from, to, ec))
+                return "That folder is already installed.";
+            std::filesystem::remove_all(to, ec);
+            std::filesystem::create_directories(to, ec);
+            std::filesystem::copy(from, to, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+                return "Could not copy it into " + to.string() + ": " + ec.message();
+            return "Installed " + from.filename().string() + ".";
+        }
+
+        // The folder dialog answers on its own thread: its pick waits here for the launcher's loop.
+        std::mutex g_pickMutex;
+        std::string g_picked;
+
+        void SDLCALL folderPicked(void *, const char *const *files, int)
+        {
+            if (files && files[0])
+            {
+                std::lock_guard<std::mutex> lock(g_pickMutex);
+                g_picked = files[0];
+            }
+        }
+
+        bool containsText(const std::string &text, const std::string &needle)
+        {
+            if (needle.empty())
+                return true;
+            const auto lower = [](std::string s) {
+                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return s;
+            };
+            return lower(text).find(lower(needle)) != std::string::npos;
+        }
+
+        // One optional feature: its group and name, what it does, whether it is on, and its options (if any).
+        struct Feature
+        {
+            const char *group;
+            const char *name;
+            const char *about;
+            std::function<bool()> on;
+            std::function<void(bool)> set;
+            std::function<bool()> options; // draws the options; true when one changed
+        };
+
+        // A row of the details' options: the label, then the control at a fixed column.
+        bool optionCombo(const char *label, int &index, const char *const *items, int count, float column, float width)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(column);
+            ImGui::SetNextItemWidth(std::min(width, ImGui::GetContentRegionAvail().x - ImGui::GetStyle().WindowPadding.x));
+            ImGui::PushID(label);
+            const bool changed = ImGui::Combo("##option", &index, items, count);
+            ImGui::PopID();
+            return changed;
+        }
+
+        // A round toggle like the PlayStation launcher's: a filled accent dot when chosen.
+        bool roundTab(const char *label, bool chosen, float scale)
+        {
+            ImGui::PushID(label);
+            const float r = 13.0f * scale;
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const ImVec2 textSize = ImGui::CalcTextSize(label);
+            const bool pressed = ImGui::InvisibleButton("##tab", ImVec2(2.0f * r + 10.0f * scale + textSize.x, 2.0f * r));
+            ImDrawList *d = ImGui::GetWindowDrawList();
+            const ImVec2 c(at.x + r, at.y + r);
+            d->AddCircleFilled(c, r, ImGui::GetColorU32(kPanelHover));
+            d->AddCircle(c, r, ImGui::GetColorU32(kBorder), 0, 1.5f);
+            if (chosen)
+                d->AddCircleFilled(c, r - 4.0f * scale, ImGui::GetColorU32(kAccent));
+            d->AddText(ImVec2(at.x + 2.0f * r + 10.0f * scale, c.y - textSize.y * 0.5f), ImGui::GetColorU32(kText), label);
+            ImGui::PopID();
+            return pressed;
+        }
+
+        // A memory card: the PS2's black one with its ridges and label, or the empty slot's outline.
+        void drawCard(ImVec2 at, float h, bool inserted)
+        {
+            ImDrawList *d = ImGui::GetWindowDrawList();
+            const float w = h * 0.74f, r = h * 0.06f;
+            const ImVec2 end(at.x + w, at.y + h);
+            if (!inserted)
+            {
+                d->AddRectFilled(at, end, ImGui::GetColorU32(kBackground), r);
+                d->AddRect(at, end, ImGui::GetColorU32(kBorder), r, 0, h * 0.015f);
+                return;
+            }
+            d->AddRectFilled(at, end, IM_COL32(24, 26, 32, 255), r);
+            d->AddRect(at, end, IM_COL32(84, 92, 112, 255), r, 0, h * 0.012f);
+            for (int i = 0; i < 5; ++i)
+            {
+                const float y = at.y + h * (0.07f + 0.035f * static_cast<float>(i));
+                d->AddLine(ImVec2(at.x + w * 0.10f, y), ImVec2(end.x - w * 0.10f, y), IM_COL32(58, 63, 78, 255), h * 0.012f);
+            }
+            const ImVec2 label(at.x + w * 0.12f, at.y + h * 0.32f), labelEnd(end.x - w * 0.12f, at.y + h * 0.74f);
+            d->AddRectFilledMultiColor(label, labelEnd, IM_COL32(28, 62, 150, 255), IM_COL32(40, 98, 214, 255),
+                                       IM_COL32(20, 44, 112, 255), IM_COL32(14, 30, 82, 255));
+            const char *size = "8 MB";
+            const float text = h * 0.14f;
+            const ImVec2 extent = ImGui::GetFont()->CalcTextSizeA(text, 1e9f, 0.0f, size);
+            d->AddText(nullptr, text, ImVec2((label.x + labelEnd.x - extent.x) * 0.5f, (label.y + labelEnd.y - extent.y) * 0.5f),
+                       IM_COL32(226, 234, 250, 255), size);
+            d->AddTriangleFilled(ImVec2(at.x + w * 0.42f, at.y + h * 0.84f), ImVec2(at.x + w * 0.58f, at.y + h * 0.84f),
+                                 ImVec2(at.x + w * 0.5f, at.y + h * 0.91f), IM_COL32(84, 92, 112, 255));
+        }
+
+        enum class Page { Home, Controls, Display, Online, Cards, Disc, Debug, Mods };
 
         const char *pageName(Page p)
         {
@@ -309,8 +621,11 @@ namespace shrek::launcher
             {
             case Page::Controls: return "CONTROLS";
             case Page::Display: return "DISPLAY";
+            case Page::Online: return "PLAY ONLINE";
+            case Page::Cards: return "MEMORY CARDS";
             case Page::Disc: return "DISC CHECK";
             case Page::Debug: return "DEBUG OPTIONS";
+            case Page::Mods: return "MODS";
             default: return "";
             }
         }
@@ -318,7 +633,28 @@ namespace shrek::launcher
 
     Choices saved() { return load(); }
 
-    bool run(const std::string &discDir, const std::string &iso, Choices &choices)
+    float aspectValue(const std::string &aspect)
+    {
+        if (aspect == "16:9")
+            return 16.0f / 9.0f;
+        if (aspect == "16:10")
+            return 16.0f / 10.0f;
+        if (aspect == "21:9")
+            return 21.0f / 9.0f;
+        if (aspect == "32:9")
+            return 32.0f / 9.0f;
+        return 0.0f;
+    }
+
+    std::array<std::string, 2> cardFolders(const Choices &choices)
+    {
+        std::array<std::string, 2> out;
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i] = choices.cards[i] == kNoCard ? choices.cards[i] : cardFolder(choices.cards[i]).string();
+        return out;
+    }
+
+    bool run(const std::string &discDir, const std::string &iso, Choices &choices, net::Session &session)
     {
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         {
@@ -366,21 +702,60 @@ namespace shrek::launcher
         choices = load();
         DiscCheck disc = checkDisc(discDir, iso);
         Page page = Page::Home;
-        // SHREK_LAUNCHER_PAGE=controls|display|disc|debug: open on that page. SHREK_LAUNCHER_SHOT=<file.png>: save the
+        // SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods: open on that page. SHREK_LAUNCHER_SHOT=<file.png>: save the
         // launcher's picture after a few frames, then close it as if the window were closed (tests, documentation).
         if (const char *open = std::getenv("SHREK_LAUNCHER_PAGE"); open && *open)
         {
             const std::string name = open;
-            page = name == "controls" ? Page::Controls : name == "display" ? Page::Display : name == "disc" ? Page::Disc
-                 : name == "debug"    ? Page::Debug    : Page::Home;
+            page = name == "controls" ? Page::Controls : name == "display" ? Page::Display : name == "cards" ? Page::Cards
+                 : name == "online"   ? Page::Online
+                 : name == "disc"     ? Page::Disc
+                 : name == "debug"    ? Page::Debug
+                 : name == "mods"     ? Page::Mods     : Page::Home;
         }
         const char *shot = std::getenv("SHREK_LAUNCHER_SHOT");
         // SHREK_LAUNCHER_AUTOPLAY=1: PLAY pressed after a few frames (tests of the way into the game).
         const bool autoplay = std::getenv("SHREK_LAUNCHER_AUTOPLAY") && std::string(std::getenv("SHREK_LAUNCHER_AUTOPLAY")) == "1";
         int shotFrames = 0;
-        std::string debugStatus;
+        // SHREK_LAUNCHER_CLICKS=x,y;x,y...: clicks at those points of the window's picture (as SHREK_LAUNCHER_SHOT saves it),
+        // one every 8 frames, given to the launcher's UI as the mouse's (tests of its pages); the picture waits for them.
+        std::vector<ImVec2> clicks;
+        if (const char *list = std::getenv("SHREK_LAUNCHER_CLICKS"); list && *list)
+        {
+            std::stringstream in(list);
+            for (std::string point; std::getline(in, point, ';');)
+                if (float x = 0, y = 0; std::sscanf(point.c_str(), "%f,%f", &x, &y) == 2)
+                    clicks.emplace_back(x, y);
+        }
+        int clickFrame = 0;
+        std::string debugStatus, cardStatus;
+        std::vector<Card> cards = readCards(choices);
+        std::array<char, 25> newCard{};
+        // Online: this PC's addresses (looked at again every 2 s on the page: a VPN that connects), the host's typed in.
+        std::vector<net::Address> addresses = net::addresses();
+        uint64_t addressesAt = SDL_GetTicks();
+        std::array<char, 64> hostAddress{};
+        std::snprintf(hostAddress.data(), hostAddress.size(), "%s", choices.onlineAddress.c_str());
+        std::string copied;
+        // The cards and the host's address are kept as soon as they are chosen, without the debug options being edited.
+        const auto keepCards = [&] {
+            Choices kept = load();
+            kept.cards = choices.cards;
+            kept.onlineAddress = choices.onlineAddress;
+            if (!save(kept))
+                cardStatus = "Could not write " + iniPath().string();
+        };
         bool play = false, quit = false, focusPlay = true;
         std::array<char, 256> captures{}, captureDir{};
+        // Mods: the tab, the feature shown, the search, the texture packs installed, the last install's outcome.
+        bool modPackagesTab = false;
+        std::string modChosen = "Unlock Everything";
+        std::array<char, 96> modSearch{};
+        std::vector<ModPackage> packages = readPackages();
+        std::string modStatus;
+        // SHREK_LAUNCHER_MOD=<feature name> or "packages": the Mods page opens on it (tests, documentation).
+        if (const char *mod = std::getenv("SHREK_LAUNCHER_MOD"); mod && *mod)
+            (std::string(mod) == "packages" ? modPackagesTab = true : (modChosen = mod, false));
         std::snprintf(captures.data(), captures.size(), "%s", choices.captures.c_str());
         std::snprintf(captureDir.data(), captureDir.size(), "%s", choices.captureDir.c_str());
 
@@ -397,10 +772,28 @@ namespace shrek::launcher
                     !panel.holdsKeyboard())
                     page = Page::Home, focusPlay = true;
             }
-            if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
+            if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) && session.phase() != net::Phase::Ready)
             {
                 SDL_Delay(50);
                 continue;
+            }
+            if (session.phase() == net::Phase::Ready)
+                break; // met: into the game
+            if (!clicks.empty() && ++clickFrame >= 10)
+            {
+                const int step = clickFrame - 10, index = step / 8;
+                if (index < static_cast<int>(clicks.size()))
+                {
+                    ImGuiIO &io = ImGui::GetIO();
+                    const float s = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
+                    const ImVec2 at(clicks[index].x / s, clicks[index].y / s);
+                    if (step % 8 == 0)
+                        io.AddMousePosEvent(at.x, at.y);
+                    else if (step % 8 == 2)
+                        io.AddMouseButtonEvent(0, true);
+                    else if (step % 8 == 4)
+                        io.AddMouseButtonEvent(0, false);
+                }
             }
             panel.drawPages([&] {
                 const ImGuiIO &io = ImGui::GetIO();
@@ -429,6 +822,15 @@ namespace shrek::launcher
                         page = Page::Home, focusPlay = true;
                     ImGui::SetCursorScreenPos(ImVec2(head.x, head.y + 58.0f * scale));
                 }
+                else
+                {
+                    // Mods, in the top right corner.
+                    const float w = 90.0f * scale;
+                    ImGui::SetCursorScreenPos(ImVec2(head.x + ImGui::GetContentRegionAvail().x - w, head.y + 4.0f * scale));
+                    if (ImGui::Button("Mods", ImVec2(w, 0)))
+                        page = Page::Mods, packages = readPackages();
+                    ImGui::SetCursorScreenPos(ImVec2(head.x, head.y + 58.0f * scale));
+                }
                 accentLine();
                 if (page != Page::Home)
                 {
@@ -437,6 +839,8 @@ namespace shrek::launcher
                     ImGui::PopStyleColor();
                 }
 
+                if (page != Page::Online && session.phase() != net::Phase::Idle)
+                    session.cancel(); // left the page
                 const float footer = 66.0f * scale;
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                                     page == Page::Home ? ImVec2(0.0f, 0.0f) : ImVec2(18.0f * scale, 14.0f * scale));
@@ -458,12 +862,20 @@ namespace shrek::launcher
                     ImGui::EndChild();
                     ImGui::Spacing();
                     const float gap = ImGui::GetStyle().ItemSpacing.x;
-                    const ImVec2 size((ImGui::GetContentRegionAvail().x - gap) * 0.5f, 92.0f * scale);
+                    const float width = ImGui::GetContentRegionAvail().x;
+                    const ImVec2 size((width - 2.0f * gap) / 3.0f, 92.0f * scale);
                     if (card("controls", "Controls", "Keyboard and gamepad buttons for each player.", size))
                         page = Page::Controls;
                     ImGui::SameLine();
                     if (card("display", "Display", "Window or full screen, resolution, frame rate.", size))
                         page = Page::Display;
+                    ImGui::SameLine();
+                    const std::string inSlots = "Slot 1: " + cardName(choices.cards[0]) + "\nSlot 2: " + cardName(choices.cards[1]);
+                    if (card("cards", "Memory cards", inSlots.c_str(), size))
+                        page = Page::Cards, cards = readCards(choices);
+                    if (card("online", "Play online", "With a friend on another PC, over Tailscale or Radmin VPN.", size))
+                        page = Page::Online;
+                    ImGui::SameLine();
                     if (card("disc", "Disc check", "Your disc's files against the known release.", size))
                         page = Page::Disc;
                     ImGui::SameLine();
@@ -472,7 +884,7 @@ namespace shrek::launcher
                     ImGui::Spacing();
                     ImGui::PushStyleColor(ImGuiCol_Text, kDim);
                     ImGui::TextWrapped("Work in progress: the menus, the matches, the movies and the sound play; saves go "
-                                       "to the memory card in the user folder. See the README's known gaps.");
+                                       "to the memory card in slot 1. See the README's known gaps.");
                     ImGui::TextWrapped("In the game: F11 or Alt+Enter full screen, F2 settings, F12 screenshot, Pause pauses; Esc is Circle.");
                     ImGui::PopStyleColor();
                     break;
@@ -483,6 +895,192 @@ namespace shrek::launcher
                 case Page::Display:
                     panel.drawVideoTab();
                     break;
+                case Page::Online:
+                {
+                    if (SDL_GetTicks() - addressesAt > 2000)
+                    {
+                        addresses = net::addresses();
+                        addressesAt = SDL_GetTicks();
+                    }
+                    const net::Phase phase = session.phase();
+                    const bool busy = phase == net::Phase::Working;
+                    const auto setup = [&] {
+                        net::Setup s;
+                        s.cards = cardFolders(choices);
+                        s.folder = cardFolder("online").string();
+                        const char *all = std::getenv("SHREK_UNLOCK_ALL");
+                        s.unlockAll = (all && *all == '1') || choices.unlockAll;
+                        return s;
+                    };
+                    const float gap = ImGui::GetStyle().ItemSpacing.x;
+                    const ImVec2 panelSize((ImGui::GetContentRegionAvail().x - gap) * 0.5f, 236.0f * scale);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, kBackground);
+                    ImGui::BeginChild("host", panelSize, ImGuiChildFlags_Borders);
+                    ImGui::TextColored(kAccent, "HOST A GAME");
+                    ImGui::TextWrapped("You are player 1, with your memory card. Give your friend one of these addresses:");
+                    ImGui::BeginChild("addresses", ImVec2(0, 92.0f * scale), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                    for (size_t i = 0; i < addresses.size(); ++i)
+                    {
+                        const net::Address &a = addresses[i];
+                        ImGui::PushID(static_cast<int>(i));
+                        if (ImGui::SmallButton(copied == a.ip ? "Copied" : "Copy"))
+                        {
+                            SDL_SetClipboardText(a.ip.c_str());
+                            copied = a.ip;
+                        }
+                        ImGui::PopID();
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(a.ip.c_str());
+                        ImGui::SameLine();
+                        if (a.vpn)
+                            ImGui::TextColored(kGood, "%s", a.network.c_str());
+                        else
+                            ImGui::TextDisabled("%s: same network only", a.network.c_str());
+                    }
+                    if (addresses.empty())
+                        ImGui::TextDisabled("This PC is on no network.");
+                    ImGui::EndChild();
+                    ImGui::BeginDisabled(busy || !disc.ready);
+                    if (ImGui::Button("Host game", ImVec2(150.0f * scale, 0)))
+                        session.host(setup());
+                    ImGui::EndDisabled();
+                    ImGui::EndChild();
+                    ImGui::SameLine();
+                    ImGui::BeginChild("join", panelSize, ImGuiChildFlags_Borders);
+                    ImGui::PopStyleColor();
+                    ImGui::TextColored(kAccent, "JOIN A GAME");
+                    ImGui::TextWrapped("You are player 2, on a copy of the host's memory card: your own is not touched.");
+                    ImGui::BeginDisabled(busy || !disc.ready);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    const bool entered = ImGui::InputTextWithHint("##address", "The host's address, as 100.101.102.103", hostAddress.data(),
+                                                                  hostAddress.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+                    if (ImGui::Button("Join game", ImVec2(150.0f * scale, 0)) || entered)
+                    {
+                        choices.onlineAddress = hostAddress.data();
+                        keepCards();
+                        session.join(choices.onlineAddress, setup());
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::EndChild();
+
+                    const std::string message = session.message();
+                    if (busy)
+                    {
+                        if (ImGui::Button("Cancel"))
+                            session.cancel();
+                        ImGui::SameLine();
+                    }
+                    if (phase != net::Phase::Idle && !message.empty())
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, phase == net::Phase::Failed ? kBad : kText);
+                        ImGui::TextWrapped("%s", message.c_str());
+                        ImGui::PopStyleColor();
+                    }
+                    ImGui::SeparatorText("Playing over the internet");
+                    ImGui::TextWrapped("Both PCs need the same VPN: Tailscale (share your PC with your friend, or be in one tailnet) or "
+                                       "Radmin VPN (join one network). Both need the same version of this game and their own disc.");
+                    if (ImGui::Button("Get Tailscale"))
+                        SDL_OpenURL("https://tailscale.com/download");
+                    ImGui::SameLine();
+                    if (ImGui::Button("Get Radmin VPN"))
+                        SDL_OpenURL("https://www.radmin-vpn.com/");
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("If Windows asks about the firewall, allow the game.");
+                    break;
+                }
+                case Page::Cards:
+                {
+                    const float gap = ImGui::GetStyle().ItemSpacing.x;
+                    const ImVec2 panelSize((ImGui::GetContentRegionAvail().x - gap) * 0.5f, 318.0f * scale);
+                    for (size_t slot = 0; slot < 2; ++slot)
+                    {
+                        if (slot)
+                            ImGui::SameLine();
+                        ImGui::PushID(static_cast<int>(slot));
+                        ImGui::PushStyleColor(ImGuiCol_ChildBg, kBackground);
+                        ImGui::BeginChild("slot", panelSize, ImGuiChildFlags_Borders);
+                        ImGui::PopStyleColor();
+                        const std::string chosen = choices.cards[slot];
+                        const auto found = std::find_if(cards.begin(), cards.end(), [&](const Card &c) { return c.id == chosen; });
+                        const ImVec2 at = ImGui::GetCursorScreenPos();
+                        const float height = 120.0f * scale, left = height * 0.74f + 18.0f * scale;
+                        drawCard(at, height, chosen != kNoCard);
+                        ImGui::SetCursorScreenPos(ImVec2(at.x + left, at.y));
+                        ImGui::BeginGroup();
+                        ImGui::TextColored(kAccent, "MEMORY CARD SLOT %d", static_cast<int>(slot) + 1);
+                        ImGui::SetNextItemWidth(-1.0f);
+                        if (ImGui::BeginCombo("##card", cardName(chosen).c_str()))
+                        {
+                            const auto option = [&](const std::string &id, const std::string &label) {
+                                if (ImGui::Selectable(label.c_str(), id == chosen) && id != chosen)
+                                {
+                                    insertCard(choices, slot, id);
+                                    cardStatus = cardName(id) + (id == kNoCard ? " in slot " : " is in slot ") + std::to_string(slot + 1) + ".";
+                                    keepCards();
+                                }
+                                if (id == chosen)
+                                    ImGui::SetItemDefaultFocus();
+                            };
+                            for (const Card &c : cards)
+                                option(c.id, cardName(c.id) + (choices.cards[1 - slot] == c.id ? "  (in slot " + std::to_string(2 - slot) + ": swaps)" : "") +
+                                                 "##" + c.id);
+                            option(kNoCard, "No card");
+                            ImGui::EndCombo();
+                        }
+                        if (found != cards.end())
+                            ImGui::TextDisabled("%u KB free", kCardKilobytes - std::min(kCardKilobytes, found->usedKilobytes));
+                        else
+                            ImGui::TextDisabled("The slot is empty.");
+                        ImGui::EndGroup();
+                        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height + 12.0f * scale));
+                        ImGui::Separator();
+                        ImGui::BeginChild("saves", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                        if (found == cards.end())
+                            ImGui::TextWrapped(slot == 0 ? "The game saves to slot 1: with no card here your progress is not kept."
+                                                          : "The game does not need a card here.");
+                        else if (found->saves.empty())
+                            ImGui::TextDisabled("No saves on this card.");
+                        else
+                            for (const Save &s : found->saves)
+                            {
+                                ImGui::TextUnformatted(s.title.c_str());
+                                ImGui::SameLine();
+                                ImGui::TextDisabled("%u KB", s.kilobytes);
+                            }
+                        ImGui::EndChild();
+                        ImGui::EndChild();
+                        ImGui::PopID();
+                    }
+                    ImGui::SetNextItemWidth(260.0f * scale);
+                    const bool entered = ImGui::InputTextWithHint("##new", "Name of a new card", newCard.data(), newCard.size(),
+                                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Create card") || entered)
+                    {
+                        const std::string name = newCard.data(), id = "cards/" + name;
+                        std::error_code ec;
+                        if (!goodCardName(name))
+                            cardStatus = "A card's name is letters, digits, spaces, - and _.";
+                        else if (std::filesystem::exists(cardFolder(id), ec))
+                            cardStatus = "There is a card called " + name + " already.";
+                        else if (!std::filesystem::create_directories(cardFolder(id), ec))
+                            cardStatus = "Could not make " + cardFolder(id).string();
+                        else
+                        {
+                            cards = readCards(choices);
+                            cardStatus = "Made " + name + ": choose it in slot 1 or 2.";
+                            newCard.fill(0);
+                        }
+                    }
+                    if (!cardStatus.empty())
+                    {
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("%s", cardStatus.c_str());
+                    }
+                    ImGui::TextDisabled("Shrek SuperSlam loads and saves its game on the card in slot 1. Cards are folders in");
+                    ImGui::TextDisabled("%s.", bozo::app::userDirectory().string().c_str());
+                    break;
+                }
                 case Page::Disc:
                 {
                     ImGui::TextWrapped("The files setup extracted from your disc image, each hashed (SHA-1): the executable "
@@ -546,6 +1144,266 @@ namespace shrek::launcher
                     }
                     break;
                 }
+                case Page::Mods:
+                {
+                    namespace video = bozo::app::video;
+                    video::Settings &vs = video::edited();
+                    bool videoChanged = false, choicesChanged = false;
+                    // A texture pack's video.ini setting: the folder of the package, "" (texture_pack in the user folder) or "off".
+                    const auto packOn = [&] { return !video::texturePackFolder(vs.texturePack).empty(); };
+                    const std::vector<Feature> features = {
+                        {"Cheats", "Unlock Everything",
+                         "Every arena and character open from the start: the game's own developer switch, set while you play. "
+                         "Nothing about it is written to your memory card, so turning it off puts your own progress back. "
+                         "Online, the host's choice counts for both players.",
+                         [&] { return choices.unlockAll; }, [&](bool on) { choices.unlockAll = on, choicesChanged = true; }, nullptr},
+                        {"Visual", "HD Texture Packs",
+                         "Replaces the game's textures with your own pictures: a pack is a folder of <identity>.png files. Install one "
+                         "with Install texture pack, then choose it here. The F2 settings window can dump the game's textures to make one.",
+                         packOn,
+                         [&](bool on) {
+                             vs.texturePack = !on ? std::string("off") : packages.empty() ? std::string() : packages.front().folder.string();
+                             videoChanged = true;
+                         },
+                         [&] {
+                             std::vector<std::string> names{"texture_pack (in the user folder)"};
+                             int index = 0;
+                             for (size_t i = 0; i < packages.size(); ++i)
+                             {
+                                 names.push_back(packages[i].name);
+                                 if (vs.texturePack == packages[i].folder.string())
+                                     index = static_cast<int>(i + 1);
+                             }
+                             std::vector<const char *> items;
+                             for (const std::string &n : names)
+                                 items.push_back(n.c_str());
+                             ImGui::BeginDisabled(!packOn());
+                             const bool changed = optionCombo("Pack", index, items.data(), static_cast<int>(items.size()), 260.0f * scale, 300.0f * scale);
+                             ImGui::EndDisabled();
+                             if (changed)
+                                 vs.texturePack = index == 0 ? std::string() : packages[static_cast<size_t>(index - 1)].folder.string();
+                             return changed;
+                         }},
+                        {"Visual", "Texture Upscaling",
+                         "Draws the game's textures from copies made two or four times as large, so they stay crisp at high "
+                         "resolutions. Edge keeps hard edges sharp; Smooth is bicubic.",
+                         [&] { return vs.textureUpscale.on(); },
+                         [&](bool on) { vs.textureUpscale.factor = on ? 2 : 1, videoChanged = true; },
+                         [&] {
+                             static const char *const sizes[] = {"2x", "4x"}, *const filters[] = {"Edge", "Smooth"};
+                             int size = vs.textureUpscale.factor >= 4 ? 1 : 0;
+                             int filter = vs.textureUpscale.filter == bozo::render::UpscaleFilter::Smooth ? 1 : 0;
+                             ImGui::BeginDisabled(!vs.textureUpscale.on());
+                             bool changed = optionCombo("Size", size, sizes, 2, 260.0f * scale, 300.0f * scale);
+                             changed |= optionCombo("Filter", filter, filters, 2, 260.0f * scale, 300.0f * scale);
+                             ImGui::EndDisabled();
+                             if (changed)
+                             {
+                                 vs.textureUpscale.factor = size ? 4 : 2;
+                                 vs.textureUpscale.filter = filter ? bozo::render::UpscaleFilter::Smooth : bozo::render::UpscaleFilter::Edge;
+                             }
+                             return changed;
+                         }},
+                        {"Visual", "Texture Smoothing",
+                         "Stops distant textures shimmering: trilinear filtering, or anisotropic for floors seen at a low angle. "
+                         "Off samples them as the PS2 does.",
+                         [&] { return vs.textureSmoothing > 0; },
+                         [&](bool on) { vs.textureSmoothing = on ? 1 : 0, videoChanged = true; },
+                         [&] {
+                             static const char *const levels[] = {"Trilinear", "2x anisotropic", "4x anisotropic", "8x anisotropic", "16x anisotropic"};
+                             int level = vs.textureSmoothing >= 16 ? 4 : vs.textureSmoothing >= 8 ? 3 : vs.textureSmoothing >= 4 ? 2
+                                       : vs.textureSmoothing >= 2 ? 1 : 0;
+                             ImGui::BeginDisabled(vs.textureSmoothing == 0);
+                             const bool changed = optionCombo("Filtering", level, levels, 5, 260.0f * scale, 300.0f * scale);
+                             ImGui::EndDisabled();
+                             if (changed)
+                                 vs.textureSmoothing = level == 0 ? 1 : 1 << level;
+                             return changed;
+                         }},
+                        {"Visual", "Sharp Pixels",
+                         "The menus, the HUD and the fonts magnified evenly, every texel the same width, instead of some a pixel "
+                         "wider than others when the window is not a whole multiple of the PS2's picture.",
+                         [&] { return vs.sharpPixels; }, [&](bool on) { vs.sharpPixels = on, videoChanged = true; }, nullptr},
+                        {"Display", "Widescreen",
+                         "Shows more of the arena at the sides, for 16:9, 16:10 and ultrawide (21:9, 32:9) screens: the game's "
+                         "camera is made wider, not stretched. The HUD keeps its shape in the middle; the menus, loading "
+                         "pictures and movies, made for 4:3, stay 4:3 with black bars, and some menu backdrops end before the "
+                         "edges. Online matches are always 4:3, so both players see the same game.",
+                         [&] { return aspectValue(choices.aspect) > 0.0f; },
+                         [&](bool on) { choices.aspect = on ? "16:9" : "4:3", choicesChanged = true; },
+                         [&] {
+                             static const char *const shapes[] = {"16:9", "16:10", "21:9 (ultrawide)", "32:9 (super ultrawide)"};
+                             static const char *const values[] = {"16:9", "16:10", "21:9", "32:9"};
+                             int shape = 0;
+                             for (int i = 0; i < 4; ++i)
+                                 if (choices.aspect == values[i])
+                                     shape = i;
+                             ImGui::BeginDisabled(aspectValue(choices.aspect) == 0.0f);
+                             const bool changed = optionCombo("Shape", shape, shapes, 4, 260.0f * scale, 300.0f * scale);
+                             ImGui::EndDisabled();
+                             if (changed)
+                                 choices.aspect = values[shape], choicesChanged = true;
+                             return false; // not video.ini's
+                         }},
+                        {"Display", "Anti-aliasing",
+                         "Smooths the jagged edges of the 3D with several samples a pixel (MSAA).",
+                         [&] { return vs.antiAliasing > 0; },
+                         [&](bool on) { vs.antiAliasing = on ? 4 : 0, videoChanged = true; },
+                         [&] {
+                             static const char *const samples[] = {"2x", "4x", "8x"};
+                             int index = vs.antiAliasing >= 8 ? 2 : vs.antiAliasing >= 4 ? 1 : 0;
+                             ImGui::BeginDisabled(vs.antiAliasing == 0);
+                             const bool changed = optionCombo("Samples", index, samples, 3, 260.0f * scale, 300.0f * scale);
+                             ImGui::EndDisabled();
+                             if (changed)
+                                 vs.antiAliasing = 2 << index;
+                             return changed;
+                         }},
+                        {"Display", "Monitor Frame Rate",
+                         "On a monitor faster than 60 Hz, frames are drawn in between the game's so motion looks smoother. The "
+                         "game itself still runs at its own 60; the picture is one frame later.",
+                         [&] { return vs.frameRate < 0; }, [&](bool on) { vs.frameRate = on ? -1 : 0, videoChanged = true; }, nullptr},
+                        {"Diagnostics", "Game Debug Output",
+                         "The game's own debug messages, in the console and the log in the logs folder.",
+                         [&] { return choices.gameOutput; }, [&](bool on) { choices.gameOutput = on, choicesChanged = true; }, nullptr},
+                        {"Diagnostics", "Frame Timing Log",
+                         "The frame rate, the frame times and the sound queue, written to the log every 2 seconds: useful in a "
+                         "report about stutter or crackling.",
+                         [&] { return choices.windowStats; }, [&](bool on) { choices.windowStats = on, choicesChanged = true; }, nullptr},
+                    };
+
+                    // The two tabs, then Install, Disable all and the search.
+                    if (roundTab("Features", !modPackagesTab, scale))
+                        modPackagesTab = false;
+                    ImGui::SameLine(0.0f, 24.0f * scale);
+                    if (roundTab("Installed packages", modPackagesTab, scale))
+                        modPackagesTab = true, packages = readPackages();
+                    ImGui::Spacing();
+                    if (ImGui::Button("Install texture pack"))
+                    {
+                        std::error_code ec;
+                        std::filesystem::create_directories(modsFolder(), ec);
+                        SDL_ShowOpenFolderDialog(folderPicked, nullptr, window, nullptr, false);
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Disable all"))
+                        for (const Feature &f : features)
+                            if (f.on())
+                                f.set(false);
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(std::min(440.0f * scale, ImGui::GetContentRegionAvail().x));
+                    ImGui::InputTextWithHint("##search", "Search features, groups, packages...", modSearch.data(), modSearch.size());
+                    const std::string search = modSearch.data();
+                    {
+                        std::string picked;
+                        {
+                            std::lock_guard<std::mutex> lock(g_pickMutex);
+                            picked.swap(g_picked);
+                        }
+                        if (!picked.empty())
+                        {
+                            modStatus = installPackage(std::filesystem::u8path(picked));
+                            packages = readPackages();
+                            modPackagesTab = true;
+                        }
+                    }
+                    if (!modStatus.empty())
+                        ImGui::TextColored(kDim, "%s", modStatus.c_str());
+                    ImGui::Spacing();
+
+                    const float gap = 18.0f * scale;
+                    const float listWidth = std::max(260.0f * scale, ImGui::GetContentRegionAvail().x * 0.34f);
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, kBackground);
+                    if (!modPackagesTab)
+                    {
+                        ImGui::BeginChild("features", ImVec2(listWidth, 0), ImGuiChildFlags_Borders);
+                        const char *group = nullptr;
+                        bool open = true;
+                        for (const Feature &f : features)
+                        {
+                            if (!containsText(f.name, search) && !containsText(f.group, search))
+                                continue;
+                            if (!group || std::strcmp(group, f.group) != 0)
+                            {
+                                group = f.group;
+                                ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+                                open = ImGui::CollapsingHeader(group);
+                            }
+                            if (!open)
+                                continue;
+                            ImGui::PushID(f.name);
+                            bool on = f.on();
+                            if (ImGui::Checkbox("##on", &on))
+                                f.set(on), modChosen = f.name;
+                            ImGui::SameLine();
+                            if (ImGui::Selectable(f.name, modChosen == f.name))
+                                modChosen = f.name;
+                            ImGui::PopID();
+                        }
+                        ImGui::EndChild();
+                        ImGui::SameLine(0.0f, gap);
+                        ImGui::BeginChild("details", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+                        for (const Feature &f : features)
+                        {
+                            if (modChosen != f.name)
+                                continue;
+                            ImGui::TextColored(kAccent, "%s", f.name);
+                            ImGui::SameLine(0.0f, 20.0f * scale);
+                            ImGui::TextColored(kDim, "%s", f.group);
+                            ImGui::TextColored(kDim, "Built into Shrek SuperSlam Recomp");
+                            ImGui::TextColored(f.on() ? kGood : kDim, f.on() ? "On" : "Off");
+                            ImGui::TextWrapped("%s", f.about);
+                            ImGui::Spacing();
+                            ImGui::Separator();
+                            ImGui::TextColored(kAccent, "General");
+                            ImGui::Separator();
+                            if (f.options)
+                                videoChanged |= f.options();
+                            else
+                                ImGui::TextDisabled("Nothing more to set: on or off.");
+                        }
+                        ImGui::EndChild();
+                    }
+                    else
+                    {
+                        ImGui::BeginChild("packages", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+                        ImGui::TextColored(kDim, "Texture packs in %s", modsFolder().string().c_str());
+                        ImGui::Spacing();
+                        bool any = false;
+                        for (const ModPackage &p : packages)
+                        {
+                            if (!containsText(p.name, search))
+                                continue;
+                            any = true;
+                            ImGui::PushID(p.name.c_str());
+                            const bool used = packOn() && vs.texturePack == p.folder.string();
+                            ImGui::AlignTextToFramePadding();
+                            ImGui::TextColored(used ? kAccent : kText, "%s", p.name.c_str());
+                            ImGui::SameLine(320.0f * scale);
+                            ImGui::TextColored(kDim, "%zu pictures", p.pictures);
+                            ImGui::SameLine(480.0f * scale);
+                            ImGui::BeginDisabled(used);
+                            if (ImGui::Button(used ? "In use" : "Use"))
+                                vs.texturePack = p.folder.string(), videoChanged = true;
+                            ImGui::EndDisabled();
+                            ImGui::SameLine();
+                            if (ImGui::Button("Open folder"))
+                                SDL_OpenURL(("file:///" + p.folder.generic_string()).c_str());
+                            ImGui::PopID();
+                        }
+                        if (!any)
+                            ImGui::TextWrapped(packages.empty() ? "No texture packs installed yet. Install texture pack copies a folder of "
+                                                                  "<identity>.png replacements here."
+                                                                : "No package matches the search.");
+                        ImGui::EndChild();
+                    }
+                    ImGui::PopStyleColor();
+                    if (videoChanged && !video::save())
+                        modStatus = "Could not write " + video::configPath();
+                    if (choicesChanged && !save(choices))
+                        modStatus = "Could not write " + iniPath().string();
+                    break;
+                }
                 }
                 ImGui::EndChild();
 
@@ -553,7 +1411,7 @@ namespace shrek::launcher
                 accentLine();
                 const ImVec2 play_size(190.0f * scale, 44.0f * scale);
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - play_size.x);
-                ImGui::BeginDisabled(!disc.ready);
+                ImGui::BeginDisabled(!disc.ready || page == Page::Online); // there, Host and Join start it
                 if (focusPlay && page == Page::Home)
                 {
                     ImGui::SetKeyboardFocusHere();
@@ -566,7 +1424,7 @@ namespace shrek::launcher
             });
             if (autoplay && shotFrames == 0 && disc.ready)
                 play = true;
-            if (shot && *shot && ++shotFrames == 10)
+            if (shot && *shot && ++shotFrames == 10 + 8 * static_cast<int>(clicks.size()) + 6)
             {
                 using ReadPixels = void (*)(int, int, int, int, unsigned, unsigned, void *); // x64: one calling convention
                 const auto readPixels = reinterpret_cast<ReadPixels>(SDL_GL_GetProcAddress("glReadPixels"));
@@ -584,8 +1442,10 @@ namespace shrek::launcher
             }
             SDL_GL_SwapWindow(window);
         }
+        if (session.phase() == net::Phase::Ready && !quit)
+            play = true;
         if (play)
-            save(choices); // the debug options as last used
+            save(choices); // the cards, and the debug options as last used
         panel.shutdown();
         SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);

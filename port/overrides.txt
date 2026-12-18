@@ -1,3 +1,4 @@
 # Port overrides of Shrek SuperSlam functions (bozo-externals --overrides): "override 0xADDR # name".
 # Each must be registered in src/port.cpp.
 override 0x320e98 # NGL's flip (called once a frame by nglListSend 0x330518): the frame boundary
+override 0x338868 # NGL's camera aspect ratio setter (0x332a60 calls it with 4/3 each frame): widescreen

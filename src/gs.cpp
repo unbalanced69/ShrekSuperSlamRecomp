@@ -10,14 +10,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace shrek::gs
@@ -310,6 +316,7 @@ namespace shrek::gs
 
             std::unordered_map<uint64_t, CachedTexture> textures;
             uint64_t frameSerial = 0;
+            uint64_t triangles = 0;     // drawn into the screen this frame (widescreen: frames with 3D)
             std::map<uint32_t, uint64_t> drawnFbps; // primitives drawn into each frame buffer (FBP) this frame
             std::map<uint32_t, uint64_t> lastFbps;  // and in the frame before
 
@@ -324,6 +331,24 @@ namespace shrek::gs
             // buffer) and the last frame's: the picture the renderer draws, and its previous presentation.
             uint32_t mainFbp = kNoFbp, lastMainFbp = kNoFbp;
             uint64_t mainFrame = 0, mainZbuf = 0; // its FRAME and ZBUF registers (the Z buffer the GPU's depth stands for)
+            // The contexts the last two frames' buffers were first drawn with (0: the last frame's): NGL draws into two
+            // buffers in turn, so a frame that starts on its Z buffer is drawn into [1]'s.
+            struct Screen { uint32_t fbp = kNoFbp; Context c; };
+            std::array<Screen, 2> screens;
+            Screen thisScreen;
+            // What stays in the frame buffers (keepPicture): how this frame starts, and the picture kept, its vertices
+            // from the frame's corner.
+            enum class Start { Unknown, Cleared, OverDepthClear, OverPicture } start = Start::Unknown;
+            struct Kept
+            {
+                render::Material material;
+                std::vector<render::Vertex> vertices;
+                std::shared_ptr<const render::Texture> texture;
+                float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            };
+            std::vector<Kept> kept;    // the picture a frame with no colour clear is drawn over
+            std::vector<Kept> keeping; // such a frame's own draws
+            size_t keptVertices = 0;
             // Off-screen buffers the GPU holds (FBP -> the renderer's auxiliary image, and the frame it was last drawn):
             // those drawn from the frame or from another of them (NGL's glow: the frame shrunk through 256 x 224 ...
             // 32 x 28 and added back). Other off-screen draws are made into the GS memory (src: softwareDraw), where the
@@ -343,6 +368,12 @@ namespace shrek::gs
         };
 
         State *g = nullptr;
+        // Widescreen (setAspect): the shape asked for, who is told each picture's, and (the translation's own) whether
+        // this frame is drawn and shown wide, its 2D that much narrower.
+        std::atomic<float> g_aspect{0.0f};
+        std::atomic<void (*)(float)> g_showAspect{nullptr};
+        bool g_wideNow = false;
+        float g_wideSqueeze = 1.0f;
         bool g_toVif = false; // the transfer under way is VIF1's (channel 1)
 
         void note(const char *what)
@@ -437,18 +468,23 @@ namespace shrek::gs
             key = key * 0x9E3779B97F4A7C15ull + 1;
             // The bytes of the texture's pages, hashed (CachedTexture::variants).
             auto contentKey = [&](const std::vector<std::pair<uint32_t, uint32_t>> &pages) {
-                uint64_t h = key;
+                // Four at a time, each its own chain: one after the other, a multiplication waited for the last.
+                uint64_t h[4] = {key, key + 1, key + 2, key + 3};
                 for (const auto &[page, gen] : pages)
                 {
                     const uint8_t *b = &g->local.bytes[static_cast<size_t>(page) * kPageBytes];
-                    for (uint32_t k = 0; k < kPageBytes; k += 8)
+                    for (uint32_t k = 0; k < kPageBytes; k += 32)
                     {
-                        uint64_t w;
-                        std::memcpy(&w, b + k, 8);
-                        h = (h ^ w) * 0x100000001B3ull + (h >> 29);
+                        uint64_t w[4];
+                        std::memcpy(w, b + k, 32);
+                        for (int lane = 0; lane < 4; ++lane)
+                            h[lane] = (h[lane] ^ w[lane]) * 0x100000001B3ull + (h[lane] >> 29);
                     }
                 }
-                return h | 1u; // never 0 (the renderer's "no key")
+                uint64_t all = h[0];
+                for (int lane = 1; lane < 4; ++lane)
+                    all = (all ^ h[lane]) * 0x9E3779B97F4A7C15ull + (all >> 29);
+                return all | 1u; // never 0 (the renderer's "no key")
             };
             std::shared_ptr<render::Texture> reused; // SHREK_GS_CHECK_REUSE: the decode that would have been used
             auto it = g->textures.find(key);
@@ -588,6 +624,115 @@ namespace shrek::gs
 
         // ---- Drawing ----
 
+        // The game clears its frame buffers only when it draws a scene. A loading screen's picture is drawn with no
+        // colour clear (a Z clear, then the picture) into both buffers; while the level loads, NGL's async renderer
+        // adds the running figure alone to each in turn, over what is there. The renderer starts each frame empty, so
+        // the draws of such a picture are kept (its Z clears too: the figure is tested against the depth they leave), and a
+        // frame with no colour clear is drawn over them. A draw at the same place as one of an earlier frame takes its
+        // place (the figure's next step).
+        void keepPicture()
+        {
+            using Start = State::Start;
+            const render::Material &m = g->batchMaterial;
+            if ((g->start != Start::OverDepthClear && g->start != Start::OverPicture) || m.target != 0 || m.fromFrame != 0)
+                return;
+            if ((m.colourMask & 7u) == 0 && !m.depthWrite)
+                return; // the frame's alpha alone: not seen
+            constexpr size_t kMost = 30000; // vertices: a picture's few hundred, not a scene
+            State::Kept k;
+            k.material = m;
+            k.vertices = g->batch;
+            k.texture = g->batchTexture;
+            for (size_t i = 0; i < k.vertices.size(); ++i)
+            {
+                render::Vertex &v = k.vertices[i];
+                v.x -= g->screen.originX;
+                v.y -= g->screen.originY;
+                k.x0 = i ? std::min(k.x0, v.x) : v.x;
+                k.x1 = i ? std::max(k.x1, v.x) : v.x;
+                k.y0 = i ? std::min(k.y0, v.y) : v.y;
+                k.y1 = i ? std::max(k.y1, v.y) : v.y;
+            }
+            if (g->keptVertices + k.vertices.size() > kMost)
+            {
+                note("picture too large to keep");
+                g->start = Start::Cleared;
+                return;
+            }
+            g->keptVertices += k.vertices.size();
+            g->keeping.push_back(std::move(k));
+        }
+
+        // The frame ends: its draws join the kept picture, or take its place when they cover the screen (two pictures
+        // side by side do, so by area); after a colour clear nothing is kept.
+        void endPicture()
+        {
+            using Start = State::Start;
+            if (g->start == Start::Cleared)
+                g->kept.clear();
+            else if (g->start != Start::Unknown)
+            {
+                float area = 0;
+                for (const State::Kept &k : g->keeping)
+                    if (k.material.colourMask & 7u)
+                        area += std::max(0.0f, std::min(k.x1, g->screen.width) - std::max(k.x0, 0.0f)) *
+                                std::max(0.0f, std::min(k.y1, g->screen.height) - std::max(k.y0, 0.0f));
+                if (g->start == Start::OverDepthClear && area >= g->screen.width * g->screen.height)
+                    g->kept = std::move(g->keeping);
+                else
+                {
+                    const size_t before = g->kept.size();
+                    std::vector<bool> taken(before, false);
+                    for (State::Kept &k : g->keeping)
+                    {
+                        size_t i = 0;
+                        for (; i < before; ++i)
+                        {
+                            const State::Kept &old = g->kept[i];
+                            if (!taken[i] && old.x0 == k.x0 && old.y0 == k.y0 && old.x1 == k.x1 && old.y1 == k.y1 &&
+                                old.material.colourMask == k.material.colourMask)
+                                break;
+                        }
+                        if (i < before)
+                        {
+                            taken[i] = true;
+                            g->kept[i] = std::move(k);
+                        }
+                        else
+                            g->kept.push_back(std::move(k));
+                    }
+                }
+            }
+            g->keeping.clear();
+            g->keptVertices = 0;
+            for (const State::Kept &k : g->kept)
+                g->keptVertices += k.vertices.size();
+            g->start = Start::Unknown;
+        }
+
+        void drawKeptPicture()
+        {
+            static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            render::Renderer &r = render::Renderer::instance();
+            std::vector<render::Vertex> vertices;
+            for (const State::Kept &k : g->kept)
+            {
+                vertices = k.vertices;
+                for (render::Vertex &v : vertices)
+                {
+                    v.x += g->screen.originX;
+                    v.y += g->screen.originY;
+                }
+                render::Material m = k.material;
+                m.frameWidth = static_cast<uint32_t>(g->screen.width);
+                m.frameHeight = static_cast<uint32_t>(g->screen.height);
+                if (k.texture)
+                    r.draw(m, identity, vertices.data(), static_cast<uint32_t>(vertices.size()), k.texture);
+                else
+                    r.draw(m, identity, vertices.data(), static_cast<uint32_t>(vertices.size()));
+            }
+        }
+
         void flushBatch()
         {
             if (!g->batchOpen || g->batch.empty())
@@ -596,6 +741,7 @@ namespace shrek::gs
                 g->batch.clear();
                 return;
             }
+            keepPicture();
             static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
             render::Renderer &r = render::Renderer::instance();
             if (g->batchTexture)
@@ -920,7 +1066,21 @@ namespace shrek::gs
             }
             const uint32_t fbp = static_cast<uint32_t>(bitsOf(c.frame, 0, 9));
             ++g->drawnFbps[fbp];
-            if (g->mainFbp == kNoFbp)
+            // A Z clear: NGL's writes a colour into the Z buffer's first half and Z into the second, so its ZBP lies
+            // inside the rows its FRAME covers, which a screen's never does. When it comes first, the frame's buffer is
+            // the one of two frames ago.
+            const uint32_t fbw = static_cast<uint32_t>(bitsOf(c.frame, 16, 6));
+            const uint32_t zbp = static_cast<uint32_t>(bitsOf(c.zbuf, 0, 9));
+            const bool zClear = type == 6 && !tme && fbw >= 4 && zbp > fbp && zbp < fbp + (448u + 31u) / 32u * fbw;
+            const bool zClearFirst = zClear && g->mainFbp == kNoFbp && g->screens[1].fbp != kNoFbp;
+            if (zClearFirst)
+            {
+                g->thisScreen = g->screens[1];
+                g->mainFbp = g->thisScreen.fbp;
+                g->mainFrame = g->thisScreen.c.frame;
+                g->mainZbuf = g->thisScreen.c.zbuf;
+            }
+            else if (g->mainFbp == kNoFbp && !zClear)
             {
                 const uint32_t scissorW = static_cast<uint32_t>(bitsOf(c.scissor, 16, 11) - bitsOf(c.scissor, 0, 11)) + 1u;
                 const uint32_t scissorH = static_cast<uint32_t>(bitsOf(c.scissor, 48, 11) - bitsOf(c.scissor, 32, 11)) + 1u;
@@ -929,6 +1089,7 @@ namespace shrek::gs
                     g->mainFbp = fbp;
                     g->mainFrame = c.frame;
                     g->mainZbuf = c.zbuf;
+                    g->thisScreen = State::Screen{fbp, c};
                 }
             }
             if (!g->draw)
@@ -938,8 +1099,29 @@ namespace shrek::gs
                 note("points (skipped)");
                 return;
             }
-            beginFrameIfNeeded(c);
+            beginFrameIfNeeded(g->mainFbp != kNoFbp ? g->thisScreen.c : c);
             const bool toMain = g->mainFbp == kNoFbp || fbp == g->mainFbp;
+            if (toMain && type >= 3 && type <= 5)
+                ++g->triangles;
+            // How the frame starts (keepPicture). A colour clear: an opaque untextured sprite the frame's height.
+            if (zClearFirst)
+            {
+                g->start = State::Start::OverDepthClear;
+                drawKeptPicture();
+            }
+            else if (toMain && (g->start == State::Start::Unknown || g->start == State::Start::OverDepthClear))
+            {
+                const int32_t oy = static_cast<int32_t>(bitsOf(c.xyoffset, 32, 16));
+                const bool clear = type == 6 && !tme && !abe && std::min(v[0].y, v[1].y) - oy <= 0 &&
+                                   std::max(v[0].y, v[1].y) - oy >= static_cast<int32_t>(g->screen.height) * 16;
+                if (clear)
+                    g->start = State::Start::Cleared;
+                else if (g->start == State::Start::Unknown)
+                {
+                    g->start = State::Start::OverPicture;
+                    drawKeptPicture();
+                }
+            }
             if (!toMain && type == 6 && count == 2 && !tme)
                 depthAlias(v, c);
             // A texture at a buffer the GPU holds: the frame so far (0), the last frame (kPreviousFrame), an auxiliary
@@ -1106,9 +1288,20 @@ namespace shrek::gs
             // draws with (1792, 1824) in the same frame (the frame takes its origin from its first primitive).
             const float shiftX = g->screen.originX - static_cast<float>(bitsOf(c.xyoffset, 0, 16)) / 16.0f;
             const float shiftY = g->screen.originY - static_cast<float>(bitsOf(c.xyoffset, 32, 16)) / 16.0f;
+            // Widescreen: a sprite of the 2D (narrower than the frame) into the screen, drawn narrower about the centre.
+            float squeeze = g_wideSqueeze;
+            // Not the screen's effect passes: strips that copy the frame or an image the GPU holds (a glow drawn back over
+            // the frame), and untextured ones (its masks). Nor the 2D before the frame's first 3D: a backdrop (a menu's
+            // sky), stretched to the wider picture's edges.
+            if (squeeze != 1.0f && !(toMain && type == 6 && count == 2 && tme && gpuSource < 0 && g->triangles > 0 &&
+                                     std::abs(v[1].x - v[0].x) < static_cast<int32_t>(g->screen.width * 16.0f * 0.9f)))
+                squeeze = 1.0f;
+            const float centreX = g->screen.originX + g->screen.width * 0.5f;
             auto out = [&](const VertexIn &in, const VertexIn &colourFrom) {
                 render::Vertex o;
                 o.x = static_cast<float>(in.x) / 16.0f + shiftX;
+                if (squeeze != 1.0f)
+                    o.x = centreX + (o.x - centreX) * squeeze;
                 o.y = static_cast<float>(in.y) / 16.0f + shiftY;
                 // The GS clamps Z to the Z buffer format's largest value (Z16: 65535; KFF's near vertices reach 2^24).
                 const uint32_t zpsm = static_cast<uint32_t>(bitsOf(c.zbuf, 24, 4));
@@ -1408,8 +1601,10 @@ namespace shrek::gs
                 if (psm == T8 && (x & 15u) == 0 && x + 16u <= 2048u && g->tx + 16u <= w && g->ty < h)
                 {
                     const uint32_t base = LocalMemory::byte8(dbp, dbw, x, y) - kColumn8[y & 15u][0];
+                    uint8_t *block = &g->local.bytes[base & (kMemoryBytes - 1)]; // 256 bytes that do not wrap
+                    const uint8_t *at = kColumn8[y & 15u];
                     for (uint32_t i = 0; i < 16; ++i)
-                        g->local.bytes[(base + kColumn8[y & 15u][i]) & (kMemoryBytes - 1)] = q[i];
+                        block[at[i]] = q[i];
                     g->local.touch(base & (kMemoryBytes - 1));
                     if ((g->tx += 16u) >= w)
                     {
@@ -1432,12 +1627,16 @@ namespace shrek::gs
                 {
                     const uint32_t column = (y & 8u) ? 256u : 0u;
                     const uint32_t base = LocalMemory::nibble4(t.dbp, t.dbw, x, y) - kColumn4Half[y & 7u][0] - column;
-                    for (uint32_t i = 0; i < 32; ++i)
+                    // Half a block (128 bytes) that does not wrap; a row's nibbles are all low ones or all high ones.
+                    uint8_t *half = &g->local.bytes[((base + column) & (kMemoryBytes * 2 - 1)) >> 1];
+                    const uint16_t *at = kColumn4Half[y & 7u];
+                    const bool high = at[0] & 1u;
+                    for (uint32_t i = 0; i < 16; ++i)
                     {
-                        const uint32_t n = (base + kColumn4Half[y & 7u][i] + column) & (kMemoryBytes * 2 - 1);
-                        const uint32_t v = (q[i >> 1] >> ((i & 1u) * 4u)) & 0xFu;
-                        uint8_t &b = g->local.bytes[n >> 1];
-                        b = (n & 1u) ? static_cast<uint8_t>((b & 0x0Fu) | (v << 4)) : static_cast<uint8_t>((b & 0xF0u) | v);
+                        const uint8_t two = q[i];
+                        uint8_t &a = half[at[2 * i] >> 1], &b = half[at[2 * i + 1] >> 1];
+                        a = high ? static_cast<uint8_t>((a & 0x0Fu) | (two << 4)) : static_cast<uint8_t>((a & 0xF0u) | (two & 0xFu));
+                        b = high ? static_cast<uint8_t>((b & 0x0Fu) | (two & 0xF0u)) : static_cast<uint8_t>((b & 0xF0u) | (two >> 4));
                     }
                     g->local.touch(((base + kColumn4Half[y & 7u][0] + column) & (kMemoryBytes * 2 - 1)) >> 1);
                     transferAdvance(32);
@@ -1680,6 +1879,11 @@ namespace shrek::gs
         GifReader g_vifReader;  // PATH2: VIF1's DIRECT / DIRECTHL data
         GifReader g_vuReader;   // PATH1: VU1's XGKICK
 
+        // What the game sends the GS, to the translation (on its thread, or at once: see feed below).
+        enum Feed : uint32_t { kPath3, kPath2, kPath1, kPath1Packet, kFrameEnd };
+        void feed(Feed kind, const uint8_t *quadword, uint32_t arg = 0);
+        void translate(Feed kind, const uint8_t *quadword, uint32_t arg);
+
         // VIF1's stream, gathered as its DMA chain is walked (the data as it was when the transfer started), and fed to
         // the VIF1 reader until a VIFcode with its interrupt bit: VIF1 stalls there with VIF1_MARK set and raises
         // INTC 5; NGL's handler reads the MARK, runs its callback and resumes VIF1 with FBRST.STC (vifFbrst).
@@ -1706,7 +1910,7 @@ namespace shrek::gs
                 return;
             }
             for (uint32_t i = 0; i < count; ++i)
-                g_reader.qword(p + i * 16u);
+                feed(kPath3, p + i * 16u);
         }
 
         // A source chain being walked: where its next tag is, its call stack. KFF's GIF chains stop at an IRQ tag after
@@ -1883,7 +2087,19 @@ namespace shrek::gs
 
         void onDma(uint32_t channel, const bozo::libs::IoState::Channel &c)
         {
-            if (channel == 2)
+            if (channel == 0)
+            {
+                // VIF0: gathered like VIF1's stream, apart from what VIF1 still holds, then read at once.
+                std::vector<uint8_t> stream;
+                std::swap(stream, g_vifStream);
+                const bool wasVif = std::exchange(g_toVif, true);
+                transfer(c);
+                g_toVif = wasVif;
+                std::swap(stream, g_vifStream);
+                if (!shrek::vu1::vif0(stream.data(), static_cast<uint32_t>(stream.size())))
+                    note("VIF0 code not carried out");
+            }
+            else if (channel == 2)
             {
                 g_toVif = false;
                 transfer(c);
@@ -1903,6 +2119,136 @@ namespace shrek::gs
         }
     }
 
+    void frameEndNow(bool publish);
+
+    namespace
+    {
+        void translate(Feed kind, const uint8_t *q, uint32_t arg)
+        {
+            switch (kind)
+            {
+            case kPath3: g_reader.qword(q); break;
+            case kPath2: g_vifReader.qword(q); break;
+            case kPath1: g_vuReader.qword(q); break;
+            case kPath1Packet: g_vuReader.inPacket = false; break;
+            case kFrameEnd: frameEndNow(arg != 0); break;
+            }
+        }
+
+        // The translation's thread (gs.h): the game's thread gathers what it sends in `gathering` and hands it over a
+        // few thousand quadwords at a time and at each frame end; the thread translates the batches in order. At a frame
+        // end the game waits while the thread has an earlier frame still to finish, so it is at most a frame behind.
+        struct Command
+        {
+            Feed kind;
+            uint32_t arg;
+            uint8_t q[16];
+        };
+        struct Worker
+        {
+            std::mutex m;
+            std::condition_variable work, done;
+            std::deque<std::vector<Command>> batches;
+            std::vector<std::vector<Command>> spare;
+            std::vector<Command> gathering;
+            int framesQueued = 0;
+            bool stopping = false;
+            std::thread thread;
+
+            void handOver()
+            {
+                if (gathering.empty())
+                    return;
+                std::vector<Command> next;
+                {
+                    std::lock_guard<std::mutex> lock(m);
+                    batches.push_back(std::move(gathering));
+                    if (!spare.empty())
+                    {
+                        next = std::move(spare.back());
+                        spare.pop_back();
+                    }
+                }
+                work.notify_one();
+                gathering = std::move(next);
+                gathering.clear();
+                gathering.reserve(4096);
+            }
+
+            void run()
+            {
+                for (;;)
+                {
+                    std::vector<Command> batch;
+                    {
+                        std::unique_lock<std::mutex> lock(m);
+                        work.wait(lock, [&] { return stopping || !batches.empty(); });
+                        if (batches.empty())
+                            return;
+                        batch = std::move(batches.front());
+                        batches.pop_front();
+                    }
+                    for (const Command &c : batch)
+                    {
+                        translate(c.kind, c.q, c.arg);
+                        if (c.kind == kFrameEnd)
+                        {
+                            std::lock_guard<std::mutex> lock(m);
+                            --framesQueued;
+                            done.notify_all();
+                        }
+                    }
+                    batch.clear();
+                    std::lock_guard<std::mutex> lock(m);
+                    spare.push_back(std::move(batch));
+                }
+            }
+        };
+        Worker *g_worker = nullptr;
+
+        void feed(Feed kind, const uint8_t *q, uint32_t arg)
+        {
+            if (!g_worker)
+            {
+                translate(kind, q, arg);
+                return;
+            }
+            Command &c = g_worker->gathering.emplace_back();
+            c.kind = kind;
+            c.arg = arg;
+            if (q)
+                std::memcpy(c.q, q, 16);
+            if (kind == kFrameEnd)
+            {
+                {
+                    std::lock_guard<std::mutex> lock(g_worker->m);
+                    ++g_worker->framesQueued;
+                }
+                g_worker->handOver();
+                std::unique_lock<std::mutex> lock(g_worker->m);
+                g_worker->done.wait(lock, [] { return g_worker->framesQueued <= 1; });
+            }
+            else if (g_worker->gathering.size() >= 4096)
+                g_worker->handOver();
+        }
+    }
+
+    void stop()
+    {
+        if (!g_worker)
+            return;
+        Worker *w = g_worker;
+        w->handOver();
+        {
+            std::lock_guard<std::mutex> lock(w->m);
+            w->stopping = true;
+        }
+        w->work.notify_one();
+        if (w->thread.joinable())
+            w->thread.join();
+        g_worker = nullptr; // (left allocated: nothing else holds it)
+    }
+
     uint64_t g_dmaNanos = 0; // time in the DMA hook (VIF, VU1, GS translation; the stats report)
     void install(bozo::libs::Libraries &libraries, Memory memory, bool draw)
     {
@@ -1913,6 +2259,13 @@ namespace shrek::gs
         g->draw = draw;
         const char *s = std::getenv("SHREK_GS_STATS");
         g->stats = s && std::string(s) == "1";
+        const char *sync = std::getenv("SHREK_GS_SYNC");
+        if (draw && !g->stats && !(sync && *sync == '1') && !g_worker)
+        {
+            g_worker = new Worker;
+            g_worker->gathering.reserve(4096);
+            g_worker->thread = std::thread([] { g_worker->run(); });
+        }
         libraries.dmaStarted = [](uint32_t channel, const bozo::libs::IoState::Channel &c) {
             const auto t0 = std::chrono::steady_clock::now();
             onDma(channel, c);
@@ -1949,10 +2302,10 @@ namespace shrek::gs
             std::memcpy(&lo, tag, 8);
             const uint32_t loops = lo & 0x7FFFu, flg = (lo >> 58) & 3u, nreg = (lo >> 60) ? uint32_t(lo >> 60) : 16u;
             const uint32_t qwords = flg == 0 ? loops * nreg : flg == 1 ? (loops * nreg + 1) / 2 : loops;
-            g_vuReader.inPacket = false;
-            g_vuReader.qword(tag);
+            feed(kPath1Packet, nullptr);
+            feed(kPath1, tag);
             for (uint32_t i = 1; i <= qwords; ++i)
-                g_vuReader.qword(vuMemory + 16 * ((address + i) & 0x3FFu));
+                feed(kPath1, vuMemory + 16 * ((address + i) & 0x3FFu));
             address += qwords + 1;
             if ((lo >> 15) & 1u)
                 break;
@@ -1970,21 +2323,42 @@ namespace shrek::gs
     void directQuadword(const uint8_t *quadword)
     {
         if (g)
-            g_vifReader.qword(quadword);
+            feed(kPath2, quadword);
     }
 
     void frameEnd(bool publish)
     {
+        if (g)
+            feed(kFrameEnd, nullptr, publish ? 1u : 0u);
+    }
+
+    void frameEndNow(bool publish)
+    {
         if (!g)
             return;
         ++g->frameSerial;
+        const bool had3D = g->triangles >= 16;
+        g->triangles = 0;
+        // Widescreen: this picture shown at the shape its 2D was drawn for; the next drawn wide if this one had 3D.
+        const float aspect = g_aspect.load(std::memory_order_relaxed);
+        const bool wide = aspect > 4.0f / 3.0f + 0.01f;
+        if (auto *show = g_showAspect.load(std::memory_order_relaxed); show && publish)
+            show(g_wideNow && wide ? aspect : 0.0f);
+        g_wideNow = wide && had3D;
+        g_wideSqueeze = g_wideNow ? (4.0f / 3.0f) / aspect : 1.0f;
         flushBatch();
         g->lastFbps = std::move(g->drawnFbps);
         g->drawnFbps.clear();
         g->textureCache.clear();
         if (g->mainFbp != kNoFbp)
+        {
             g->lastMainFbp = g->mainFbp;
+            if (g->thisScreen.fbp != g->screens[0].fbp)
+                g->screens[1] = g->screens[0];
+            g->screens[0] = g->thisScreen;
+        }
         g->mainFbp = kNoFbp;
+        endPicture();
         if (g->frameBegun)
         {
             render::Renderer &r = render::Renderer::instance();
@@ -2003,6 +2377,9 @@ namespace shrek::gs
                 it = g->frameSerial - it->second.lastUsed > 3600 ? g->textures.erase(it) : std::next(it);
         }
     }
+
+    void setAspect(float aspect) { g_aspect.store(aspect, std::memory_order_relaxed); }
+    void onShowAspect(void (*showAspect)(float)) { g_showAspect.store(showAspect, std::memory_order_relaxed); }
 
     std::string statsReport()
     {

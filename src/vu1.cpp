@@ -24,6 +24,7 @@
 #include <cstring>
 #include <immintrin.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace shrek::vu1
@@ -35,13 +36,19 @@ namespace shrek::vu1
         {
             float f[4] = {0, 0, 0, 0}; // x y z w
         };
-        struct Unit
+        // The vector registers: apart, so the generated code keeps them in a local copy (the CPU's own registers) while a
+        // piece runs.
+        struct Regs
+        {
+            Vec vf[32];
+            Vec acc;
+            float q = 0, i = 0;
+        };
+        struct Unit : Regs
         {
             Unit() { vf[0].f[3] = 1.0f; } // vf0 is the constant (0, 0, 0, 1): writes to it are dropped
-            Vec vf[32];
             uint16_t vi[16] = {};
-            Vec acc;
-            float q = 0, p = 0, i = 0;
+            float p = 0;
             uint32_t r = 0x3F800000u;
             uint32_t clip = 0, status = 0;
             uint16_t mac = 0;
@@ -58,6 +65,9 @@ namespace shrek::vu1
             float pendingQ = 0;
             bool qPending = false; // a DIV / SQRT / RSQRT in flight: Q becomes pendingQ at cycle qAt
             uint64_t qAt = 0;
+            float pendingP = 0;
+            bool pPending = false; // an EFU operation (ESADD .. EEXP) in flight: P becomes pendingP at cycle pAt
+            uint64_t pAt = 0;
             alignas(16) uint8_t mem[16384] = {};
             uint32_t micro[4096] = {}; // 2048 pairs: lower at even, upper at odd
             uint32_t tpc = 0;          // where the last program stopped (MSCNT)
@@ -81,11 +91,10 @@ namespace shrek::vu1
         float clampF(float v) { return vuF(v); }
         [[gnu::always_inline]] inline __m128 vuV(__m128 v)
         {
-            const __m128i u = _mm_castps_si128(v);
-            const __m128i exp = _mm_set1_epi32(0x7F800000);
-            const __m128i special = _mm_cmpeq_epi32(_mm_and_si128(u, exp), exp);
-            const __m128i big = _mm_or_si128(_mm_and_si128(u, _mm_set1_epi32(static_cast<int>(0x80000000u))), _mm_set1_epi32(0x7F7FFFFF));
-            return _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(special, big), _mm_andnot_si128(special, u)));
+            // As integers: a positive number is at most 0x7F7FFFFF, a negative one (unsigned: above every positive one) at
+            // most 0xFF7FFFFF.
+            const __m128i u = _mm_min_epi32(_mm_castps_si128(v), _mm_set1_epi32(0x7F7FFFFF));
+            return _mm_castsi128_ps(_mm_min_epu32(u, _mm_set1_epi32(static_cast<int>(0xFF7FFFFFu))));
         }
         int16_t s16(uint32_t v) { return static_cast<int16_t>(v); }
         // dest bits: x = 8, y = 4, z = 2, w = 1 (instruction bits 24..21)
@@ -119,25 +128,79 @@ namespace shrek::vu1
             const __m128 m = destMask(dest);
             return _mm_or_ps(_mm_and_ps(m, value), _mm_andnot_ps(m, old));
         }
-        __m128 clamped(__m128 r) { return vuV(r); }
-        // fn: 0 add 1 sub 2 madd 3 msub 4 mul 5 max 6 min. MAX / MINI as std::max / std::min (operands swapped for SSE's).
-        __m128 arithV(int fn, __m128 a, __m128 b, __m128 acc)
+        [[gnu::always_inline]] inline __m128 blendMask(__m128 m, __m128 a, __m128 b) { return _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)); }
+        [[gnu::always_inline]] inline __m128 negated(__m128 v) { return _mm_xor_ps(v, _mm_set1_ps(-0.0f)); }
+        // The VU cuts every result toward zero (TowardZero, set while a program runs), where an overflow comes out as the
+        // largest finite number: productV and sumV give it as an infinity, for ACC (accumulate). Told from a product or a
+        // sum that is exactly the largest number by doing it again scaled down, which is rare.
+        [[gnu::always_inline]] inline __m128 atMost(__m128 r)
         {
-            a = vuV(a);
-            b = vuV(b);
-            acc = vuV(acc);
-            __m128 r;
-            switch (fn)
-            {
-            case 0: r = _mm_add_ps(a, b); break;
-            case 1: r = _mm_sub_ps(a, b); break;
-            case 2: r = _mm_add_ps(acc, _mm_mul_ps(a, b)); break;
-            case 3: r = _mm_sub_ps(acc, _mm_mul_ps(a, b)); break;
-            case 4: r = _mm_mul_ps(a, b); break;
-            case 5: r = _mm_max_ps(b, a); break;
-            default: r = _mm_min_ps(b, a); break;
-            }
-            return clamped(r);
+            return _mm_cmpeq_ps(_mm_andnot_ps(_mm_set1_ps(-0.0f), r), _mm_set1_ps(3.40282346638528859812e38f));
+        }
+        [[gnu::noinline]] __m128 overflowed(__m128 r, __m128 scaled, float limit)
+        {
+            const __m128 over = _mm_cmpge_ps(_mm_andnot_ps(_mm_set1_ps(-0.0f), scaled), _mm_set1_ps(limit));
+            const __m128 infinity = _mm_or_ps(_mm_and_ps(r, _mm_set1_ps(-0.0f)), _mm_castsi128_ps(_mm_set1_epi32(0x7F800000)));
+            return blendMask(over, infinity, r);
+        }
+        [[gnu::always_inline]] inline __m128 productV(__m128 a, __m128 b)
+        {
+            const __m128 r = _mm_mul_ps(a, b);
+            if (_mm_movemask_ps(atMost(r))) [[unlikely]]
+                return overflowed(r, _mm_mul_ps(_mm_mul_ps(a, _mm_set1_ps(0x1p-32f)), b), 0x1p96f);
+            return r;
+        }
+        [[gnu::always_inline]] inline __m128 sumV(__m128 a, __m128 b)
+        {
+            const __m128 r = _mm_add_ps(a, b);
+            if (_mm_movemask_ps(atMost(r))) [[unlikely]]
+                return overflowed(r, _mm_add_ps(_mm_mul_ps(a, _mm_set1_ps(0.5f)), _mm_mul_ps(b, _mm_set1_ps(0.5f))), 0x1p127f);
+            return r;
+        }
+        float product(float a, float b) { return _mm_cvtss_f32(productV(_mm_set1_ps(a), _mm_set1_ps(b))); }
+        float sum(float a, float b) { return _mm_cvtss_f32(sumV(_mm_set1_ps(a), _mm_set1_ps(b))); }
+
+        // MXCSR's rounding control (bits 13-14) and denormal bits: toward zero while a program runs, to nearest for what it kicks (the GS's
+        // side is the host's own arithmetic).
+        struct Rounding
+        {
+            unsigned saved = _mm_getcsr();
+            explicit Rounding(unsigned control) { _mm_setcsr((saved & ~0xE040u) | control); }
+            ~Rounding() { _mm_setcsr(saved); }
+            Rounding(const Rounding &) = delete;
+            Rounding &operator=(const Rounding &) = delete;
+        };
+        // kNoDenormals: none as operands (bit 6) or results (bit 15) while a VU1 program runs: the VU takes and makes zeros,
+        // and a PC takes over a hundred cycles for each.
+        constexpr unsigned kTowardZero = 0x6000u, kNearest = 0u, kNoDenormals = 0x8040u;
+
+        // x > y, field by field: `yes`, else `no`. MAX and MINI compare the bits (sign and magnitude), so they carry an
+        // integer held in a register, a denormal as a float, unharmed; the PC's would make it zero.
+        [[gnu::always_inline]] inline __m128 greaterV(__m128 x, __m128 y, __m128 no, __m128 yes)
+        {
+            auto key = [](__m128 v) {
+                const __m128i u = _mm_castps_si128(v);
+                return _mm_xor_si128(u, _mm_srli_epi32(_mm_srai_epi32(u, 31), 1));
+            };
+            return blendMask(_mm_castsi128_ps(_mm_cmpgt_epi32(key(x), key(y))), yes, no);
+        }
+
+        // ACC + p, the second half of MADD / MSUB (p the product, negated for MSUB). The accumulator keeps an overflow as
+        // an infinity (the only one kept: every other result saturates to a finite number), since the hardware
+        // remembers it: a product that overflows is the result whatever ACC holds, and after an operation on ACC that
+        // overflowed the result stays at ACC's largest magnitude, even when a huge product of the other sign is added
+        // (the FPU's rule as PCSX2's iFPUd.cpp gives it: adda -MAX, -MAX; madd MAX, 1.0 is -MAX, not 0). Havok's
+        // friction (VU0 program 0x500) compares two saturated squares so: with 0, a held weapon's stored friction grew
+        // to 3.4e38 and threw the weapon out of the arena when it was dropped.
+        [[gnu::always_inline]] inline __m128 accumulate(__m128 acc, __m128 p)
+        {
+            const __m128 r = sumV(acc, p);
+            return blendMask(_mm_cmpunord_ps(r, r), p, r); // infinities of opposite signs: the product's
+        }
+        float accumulate(float acc, float p)
+        {
+            const float r = sum(acc, p);
+            return r != r ? p : r;
         }
         // STATUS from an operation's MAC flags: Z and S now, and the sticky ZS (bit 6) and SS (bit 7) that stay set
         // until FSSET clears them (clippers test them with FSAND).
@@ -226,12 +289,12 @@ namespace shrek::vu1
             uint32_t clipValue = 0;
         };
 
-        void upper(uint32_t w, UpperResult &out)
+        [[gnu::always_inline]] inline void upperInline(Regs &x, uint32_t w, UpperResult &out)
         {
             Unit &v = (*g_unit);
             const uint32_t dest = (w >> 21) & 0xFu, ft = (w >> 16) & 31u, fs = (w >> 11) & 31u, fd = (w >> 6) & 31u;
             const uint32_t op = w & 0x3Fu, bc = w & 3u;
-            Vec S = v.vf[fs], T = v.vf[ft]; // as operands (vuF)
+            Vec S = x.vf[fs], T = x.vf[ft]; // as operands (vuF)
             for (int f = 0; f < 4; ++f)
             {
                 S.f[f] = vuF(S.f[f]);
@@ -243,8 +306,8 @@ namespace shrek::vu1
                 {
                 case 0: return T.f[f];
                 case 1: return T.f[bc];
-                case 2: return vuF(v.q);
-                default: return vuF(v.i);
+                case 2: return vuF(x.q);
+                default: return vuF(x.i);
                 }
             };
             auto arith = [&](int fn, int kind, bool toAcc, uint32_t reg) {
@@ -258,15 +321,15 @@ namespace shrek::vu1
                     float r = 0;
                     switch (fn)
                     {
-                    case 0: r = a + b; break;
-                    case 1: r = a - b; break;
-                    case 2: r = vuF(v.acc.f[f]) + a * b; break;
-                    case 3: r = vuF(v.acc.f[f]) - a * b; break;
-                    case 4: r = a * b; break;
-                    case 5: r = std::max(a, b); break;
-                    default: r = std::min(a, b); break;
+                    case 0: r = sum(a, b); break;
+                    case 1: r = sum(a, -b); break;
+                    case 2: r = accumulate(x.acc.f[f], product(a, b)); break;
+                    case 3: r = accumulate(x.acc.f[f], -product(a, b)); break;
+                    case 4: r = product(a, b); break;
+                    case 5: r = _mm_cvtss_f32(greaterV(_mm_set_ss(b), _mm_set_ss(a), _mm_set_ss(a), _mm_set_ss(b))); break;
+                    default: r = _mm_cvtss_f32(greaterV(_mm_set_ss(b), _mm_set_ss(a), _mm_set_ss(b), _mm_set_ss(a))); break;
                     }
-                    out.value.f[f] = clampF(r);
+                    out.value.f[f] = toAcc ? r : clampF(r);
                 }
             };
             if (op < 0x3C)
@@ -300,10 +363,10 @@ namespace shrek::vu1
                 case 0x2D: arith(3, 0, false, fd); return; // MSUB
                 case 0x2E: // OPMSUB: fd = ACC - fs.yzx * ft.zxy
                     out.writes = true; out.reg = fd; out.setsMac = true;
-                    out.value.f[0] = clampF(v.acc.f[0] - S.f[1] * T.f[2]);
-                    out.value.f[1] = clampF(v.acc.f[1] - S.f[2] * T.f[0]);
-                    out.value.f[2] = clampF(v.acc.f[2] - S.f[0] * T.f[1]);
-                    out.value.f[3] = v.vf[fd].f[3];
+                    out.value.f[0] = clampF(accumulate(x.acc.f[0], -product(S.f[1], T.f[2])));
+                    out.value.f[1] = clampF(accumulate(x.acc.f[1], -product(S.f[2], T.f[0])));
+                    out.value.f[2] = clampF(accumulate(x.acc.f[2], -product(S.f[0], T.f[1])));
+                    out.value.f[3] = x.vf[fd].f[3];
                     return;
                 case 0x2F: arith(6, 0, false, fd); return; // MINI
                 default: ++v.refused; return;
@@ -318,7 +381,7 @@ namespace shrek::vu1
             case 0x0C: case 0x0D: case 0x0E: case 0x0F: arith(3, 1, true, 0); return;
             case 0x10: case 0x11: case 0x12: case 0x13: // ITOF0/4/12/15
                 out.writes = true; out.reg = ft;
-                out.value = itofV(v.vf[fs], static_cast<int>(sp - 0x10));
+                out.value = itofV(x.vf[fs], static_cast<int>(sp - 0x10));
                 return;
             case 0x14: case 0x15: case 0x16: case 0x17: // FTOI0/4/12/15
                 out.writes = true; out.reg = ft;
@@ -329,13 +392,13 @@ namespace shrek::vu1
             case 0x1D: // ABS
                 out.writes = true; out.reg = ft;
                 for (int f = 0; f < 4; ++f)
-                    out.value.f[f] = std::fabs(vuF(v.vf[fs].f[f]));
+                    out.value.f[f] = std::fabs(vuF(x.vf[fs].f[f]));
                 return;
             case 0x1E: arith(4, 3, true, 0); return; // MULAi
             case 0x1F: // CLIP: fs.xyz against ft.w
                 ++v.flagOps[0x2F];
                 out.clip = true;
-                out.clipValue = clipV(v.clip, v.vf[fs], v.vf[ft]);
+                out.clipValue = clipV(v.clip, x.vf[fs], x.vf[ft]);
                 return;
             case 0x20: arith(0, 2, true, 0); return; // ADDAq
             case 0x21: arith(2, 2, true, 0); return; // MADDAq
@@ -352,10 +415,10 @@ namespace shrek::vu1
             case 0x2D: arith(3, 0, true, 0); return; // MSUBA
             case 0x2E: // OPMULA: ACC = fs.yzx * ft.zxy
                 out.writes = true; out.toAcc = true; out.setsMac = true;
-                out.value.f[0] = clampF(S.f[1] * T.f[2]);
-                out.value.f[1] = clampF(S.f[2] * T.f[0]);
-                out.value.f[2] = clampF(S.f[0] * T.f[1]);
-                out.value.f[3] = v.acc.f[3];
+                out.value.f[0] = product(S.f[1], T.f[2]);
+                out.value.f[1] = product(S.f[2], T.f[0]);
+                out.value.f[2] = product(S.f[0], T.f[1]);
+                out.value.f[3] = x.acc.f[3];
                 out.dest = 0xE;
                 return;
             case 0x2F: return; // NOP
@@ -363,7 +426,9 @@ namespace shrek::vu1
             }
         }
 
-        void commitUpper(const UpperResult &u)
+        void upper(uint32_t w, UpperResult &out) { upperInline(*g_unit, w, out); }
+
+        [[gnu::always_inline]] inline void commitUpperInline(Regs &x, const UpperResult &u)
         {
             Unit &v = (*g_unit);
             if (u.clip)
@@ -373,7 +438,7 @@ namespace shrek::vu1
             // vf0 keeps its value, but the operation still sets the MAC and status flags: NGL tests a sphere against
             // planes with MADDw vf0 / MSUBw vf0 and reads only the flags (FSAND, FMAND).
             const bool keep = !u.toAcc && u.reg == 0;
-            Vec &d = u.toAcc ? v.acc : v.vf[u.reg];
+            Vec &d = u.toAcc ? x.acc : x.vf[u.reg];
             uint16_t mac = 0;
             for (int f = 0; f < 4; ++f)
                 if (has(u.dest, f))
@@ -393,6 +458,8 @@ namespace shrek::vu1
             }
         }
 
+        void commitUpper(const UpperResult &u) { commitUpperInline(*g_unit, u); }
+
         // ---- Pairs decoded once (the arithmetic on whole vectors, the common lower instructions) ------------------
         enum UpperKind : uint8_t { kUpperScalar, kUpperArith, kUpperNop };
         struct Decoded
@@ -402,11 +469,13 @@ namespace shrek::vu1
             uint8_t kind = kUpperScalar, fn = 0, operand = 0, dest = 0, fs = 0, ft = 0, fd = 0, bc = 0;
             bool toAcc = false, setsMac = false;
             uint8_t xtop = 0, xreg = 0; // 1 XTOP, 2 XITOP into vi[xreg]
+            uint8_t efu = 0;            // an EFU operation's latency in cycles (efuLatency), 1 for WAITP
             uint8_t lk = 0, is = 0, it = 0, id = 0, ldest = 0, fsf = 0, ftf = 0;
-            __m128 (*arith)(const Decoded &) = nullptr; // kUpperArith: the operation, specialised (arithFor)
+            __m128 (*arith)(const Regs &, const Decoded &) = nullptr; // kUpperArith: the operation, specialised (arithFor)
             int32_t imm = 0;
             uint32_t target = 0;
             // The vector registers the pair reads and writes, with their fields (bit 0 x .. bit 3 w): the stalls.
+            uint8_t clean = 0; // bit 0: the first operand needs no clamping, bit 1: the second (Plan::clean)
             uint8_t readReg[3] = {}, readMask[3] = {}, writeReg[2] = {}, writeMask[2] = {};
         };
         std::array<Decoded, 2048> g_decoded;
@@ -417,6 +486,24 @@ namespace shrek::vu1
             kLq, kSq, kIlw, kIsw, kIlwr, kIswr, kMtir, kMfir, kDiv, kSqrt, kRsqrt, kWaitq, kB, kBal, kJr, kJalr, kIbeq, kIbne,
             kIbltz, kIbgtz, kIblez, kIbgez,
         };
+
+        // How long after an EFU operation P changes, in cycles; 1 marks WAITP, 0 everything else.
+        constexpr uint8_t efuLatency(uint32_t sp)
+        {
+            switch (sp)
+            {
+            case 0x70: return 11;                       // ESADD
+            case 0x71: case 0x72: return 18;            // ERSADD, ELENG
+            case 0x73: return 24;                       // ERLENG
+            case 0x74: case 0x75: case 0x7D: return 54; // EATANxy, EATANxz, EATAN
+            case 0x76: case 0x78: case 0x7A: return 12; // ESUM, ESQRT, ERCPR
+            case 0x79: return 18;                       // ERSQRT
+            case 0x7B: return 1;                        // WAITP
+            case 0x7C: return 29;                       // ESIN
+            case 0x7E: return 44;                       // EEXP
+            default: return 0;
+            }
+        }
 
         constexpr void decodeLower(Decoded &d, uint32_t lo, uint32_t up, uint32_t pc)
         {
@@ -491,7 +578,7 @@ namespace shrek::vu1
             }
         }
 
-        constexpr __m128 (*arithFor(int fn, int operand))(const Decoded &);
+        constexpr __m128 (*arithFor(int fn, int operand))(const Regs &, const Decoded &);
         // The upper arithmetic opcodes (0x00..0x2F): {operation, operand} (-1: not arithmetic); the ACC forms with Q/I.
         constexpr int8_t kArithTable[0x30][2] = {
             {0, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {2, 1}, {2, 1}, {2, 1}, {2, 1},
@@ -543,6 +630,16 @@ namespace shrek::vu1
             case kDiv: case kRsqrt: read(is, sf); read(it, tf); break;
             case kSqrt: read(it, tf); break;
             case kMtir: read(is, sf); break;
+            case kLowerSlow: // MFP, and the EFU operations: on a vector's xyz (ESUM's xyzw) or on one field
+                if ((lo >> 31) && (lo & 0x3Fu) >= 0x3C)
+                {
+                    const uint32_t sp = ((lo >> 6) & 0x1Fu) << 2 | (lo & 3u);
+                    if (sp == 0x64) write(it, lm);
+                    else if (sp >= 0x70 && sp <= 0x75) read(is, sp == 0x74 ? 3 : sp == 0x75 ? 5 : 7);
+                    else if (sp == 0x76) read(is, 15);
+                    else if (sp >= 0x78 && sp <= 0x7E && sp != 0x7B) read(is, sf);
+                }
+                break;
             default: break;
             }
         }
@@ -601,50 +698,54 @@ namespace shrek::vu1
                     d.xtop = lsp == 0x68 ? 1 : 2;
                     d.xreg = (lo >> 16) & 15u;
                 }
+                d.efu = efuLatency(lsp);
             }
             decodeHazards(d, lo, up);
             return d;
         }
 
-        __m128 upperArith(const Decoded &d)
-        {
-            const Unit &v = (*g_unit);
-            const __m128 a = _mm_loadu_ps(v.vf[d.fs].f);
-            __m128 b;
-            switch (d.operand)
-            {
-            case 0: b = _mm_loadu_ps(v.vf[d.ft].f); break;
-            case 1: b = _mm_set1_ps(v.vf[d.ft].f[d.bc]); break;
-            case 2: b = _mm_set1_ps(v.q); break;
-            default: b = _mm_set1_ps(v.i); break;
-            }
-            return arithV(d.fn, a, b, _mm_loadu_ps(v.acc.f));
-        }
-        // upperArith with the operation and operand fixed at compile time: one indirect call a pair instead of two
-        // switches, the accumulator clamped only by the operations that read it.
+        // An upper arithmetic instruction, the operation and operand fixed at compile time: one indirect call a pair
+        // instead of two switches.
+        // Decoded::clean: an operand known to hold no exponent 255 needs no clamping. The operands finite and the rounding
+        // toward zero, a sum or a product is finite: only one for ACC has to be told from an overflow, and only what comes
+        // of ACC can be infinite.
         template <int Fn, int Operand>
-        [[gnu::always_inline]] inline __m128 arithT(const Decoded &d)
+        [[gnu::always_inline]] inline __m128 arithT(const Regs &x, const Decoded &d)
         {
-            const Unit &v = (*g_unit);
-            const __m128 a = vuV(_mm_loadu_ps(v.vf[d.fs].f));
+            __m128 a = _mm_loadu_ps(x.vf[d.fs].f);
+            if (!(d.clean & 1u))
+                a = vuV(a);
             __m128 b;
-            if constexpr (Operand == 0) b = _mm_loadu_ps(v.vf[d.ft].f);
-            else if constexpr (Operand == 1) b = _mm_set1_ps(v.vf[d.ft].f[d.bc]);
-            else if constexpr (Operand == 2) b = _mm_set1_ps(v.q);
-            else b = _mm_set1_ps(v.i);
-            b = vuV(b);
-            __m128 r;
-            if constexpr (Fn == 0) r = _mm_add_ps(a, b);
-            else if constexpr (Fn == 1) r = _mm_sub_ps(a, b);
-            else if constexpr (Fn == 2) r = _mm_add_ps(vuV(_mm_loadu_ps(v.acc.f)), _mm_mul_ps(a, b));
-            else if constexpr (Fn == 3) r = _mm_sub_ps(vuV(_mm_loadu_ps(v.acc.f)), _mm_mul_ps(a, b));
-            else if constexpr (Fn == 4) r = _mm_mul_ps(a, b);
-            else if constexpr (Fn == 5) r = _mm_max_ps(b, a);
-            else r = _mm_min_ps(b, a);
-            return vuV(r);
+            if constexpr (Operand == 0) b = _mm_loadu_ps(x.vf[d.ft].f);
+            else if constexpr (Operand == 1) b = _mm_set1_ps(x.vf[d.ft].f[d.bc]);
+            else if constexpr (Operand == 2) b = _mm_set1_ps(x.q);
+            else b = _mm_set1_ps(x.i);
+            if (!(d.clean & 2u))
+                b = vuV(b);
+            if constexpr (Fn == 5) return greaterV(b, a, a, b);
+            else if constexpr (Fn == 6) return greaterV(b, a, b, a);
+            else if constexpr (Fn == 2 || Fn == 3)
+            {
+                __m128 p = productV(a, b);
+                if constexpr (Fn == 3)
+                    p = negated(p);
+                const __m128 acc = _mm_loadu_ps(x.acc.f);
+                if (d.toAcc)
+                    return accumulate(acc, p);
+                const __m128 r = _mm_add_ps(acc, p);
+                return vuV(blendMask(_mm_cmpunord_ps(r, r), p, r));
+            }
+            else
+            {
+                if constexpr (Fn == 1)
+                    b = negated(b);
+                if (d.toAcc)
+                    return Fn == 4 ? productV(a, b) : sumV(a, b);
+                return Fn == 4 ? _mm_mul_ps(a, b) : _mm_add_ps(a, b);
+            }
         }
         template <int Fn>
-        constexpr __m128 (*arithFor(int operand))(const Decoded &)
+        constexpr __m128 (*arithFor(int operand))(const Regs &, const Decoded &)
         {
             switch (operand)
             {
@@ -654,7 +755,7 @@ namespace shrek::vu1
             default: return &arithT<Fn, 3>;
             }
         }
-        constexpr __m128 (*arithFor(int fn, int operand))(const Decoded &)
+        constexpr __m128 (*arithFor(int fn, int operand))(const Regs &, const Decoded &)
         {
             switch (fn)
             {
@@ -669,13 +770,13 @@ namespace shrek::vu1
         }
 
         template <bool Flags = true>
-        [[gnu::always_inline]] inline void commitArith(const Decoded &d, __m128 r)
+        [[gnu::always_inline]] inline void commitArith(Regs &x, const Decoded &d, __m128 r)
         {
             Unit &v = (*g_unit);
             // vf0: no write, but the flags all the same (commitUpper).
             if (d.toAcc || d.fd != 0)
             {
-                float *dst = d.toAcc ? v.acc.f : v.vf[d.fd].f;
+                float *dst = d.toAcc ? x.acc.f : x.vf[d.fd].f;
                 _mm_storeu_ps(dst, blend(d.dest, r, _mm_loadu_ps(dst)));
             }
             if (Flags && d.setsMac)
@@ -781,7 +882,10 @@ namespace shrek::vu1
                 {
                     ++v.kicks;
                     const auto t0 = std::chrono::steady_clock::now();
-                    shrek::gs::path1(v.mem, vi(is));
+                    {
+                        const Rounding nearest(kNearest);
+                        shrek::gs::path1(v.mem, vi(is));
+                    }
                     g_kickNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
                     return -1;
                 }
@@ -858,20 +962,22 @@ namespace shrek::vu1
         }
 
         // The lower instruction from its decoding: the common ones here, the rest through lower().
-        [[gnu::always_inline]] inline int64_t lowerFast(const Decoded &d, uint32_t lo, uint32_t pc, bool loi)
+        // Own: the generated code (VU1, its registers in x); else the running unit's own.
+        template <bool Own>
+        [[gnu::always_inline]] inline int64_t lowerFast(Regs &x, const Decoded &d, uint32_t lo, uint32_t pc, bool loi)
         {
-            Unit &v = (*g_unit);
+            Unit &v = Own ? g_vu1 : *g_unit;
             auto vi = [&](uint32_t r) -> uint32_t { return v.vi[r & 15u]; };
             auto setVi = [&](uint32_t r, uint32_t value) { if (r & 15u) v.vi[r & 15u] = static_cast<uint16_t>(value); };
             auto setVf = [&](uint32_t r, __m128 value) {
                 if (r == 0) return;
                 const __m128 mask = g_lanes.m[d.ldest];
-                _mm_storeu_ps(v.vf[r].f, _mm_or_ps(_mm_and_ps(mask, value), _mm_andnot_ps(mask, _mm_loadu_ps(v.vf[r].f))));
+                _mm_storeu_ps(x.vf[r].f, _mm_or_ps(_mm_and_ps(mask, value), _mm_andnot_ps(mask, _mm_loadu_ps(x.vf[r].f))));
             };
             auto store = [&](uint32_t qw, uint32_t r) {
                 float *m = memVec(qw).f;
                 const __m128 mask = g_lanes.m[d.ldest];
-                _mm_storeu_ps(m, _mm_or_ps(_mm_and_ps(mask, _mm_loadu_ps(v.vf[r].f)), _mm_andnot_ps(mask, _mm_loadu_ps(m))));
+                _mm_storeu_ps(m, _mm_or_ps(_mm_and_ps(mask, _mm_loadu_ps(x.vf[r].f)), _mm_andnot_ps(mask, _mm_loadu_ps(m))));
             };
             auto load = [&](uint32_t qw) { return _mm_loadu_ps(memVec(qw).f); };
             switch (d.lk)
@@ -884,8 +990,8 @@ namespace shrek::vu1
             case kIor: setVi(d.id, vi(d.is) | vi(d.it)); return -1;
             case kIaddiu: setVi(d.it, vi(d.is) + static_cast<uint32_t>(d.imm)); return -1;
             case kIsubiu: setVi(d.it, vi(d.is) - static_cast<uint32_t>(d.imm)); return -1;
-            case kMove: setVf(d.it, _mm_loadu_ps(v.vf[d.is].f)); return -1;
-            case kMr32: setVf(d.it, _mm_shuffle_ps(_mm_loadu_ps(v.vf[d.is].f), _mm_loadu_ps(v.vf[d.is].f), _MM_SHUFFLE(0, 3, 2, 1))); return -1;
+            case kMove: setVf(d.it, _mm_loadu_ps(x.vf[d.is].f)); return -1;
+            case kMr32: setVf(d.it, _mm_shuffle_ps(_mm_loadu_ps(x.vf[d.is].f), _mm_loadu_ps(x.vf[d.is].f), _MM_SHUFFLE(0, 3, 2, 1))); return -1;
             case kLqi: setVf(d.it, load(vi(d.is))); setVi(d.is, vi(d.is) + 1); return -1;
             case kSqi: store(vi(d.it), d.is); setVi(d.it, vi(d.it) + 1); return -1;
             case kLqd: setVi(d.is, vi(d.is) - 1); setVf(d.it, load(vi(d.is))); return -1;
@@ -911,11 +1017,11 @@ namespace shrek::vu1
                         memWord(qw, f) = vi(d.it);
                 return -1;
             }
-            case kMtir: setVi(d.it, asU(v.vf[d.is].f[d.fsf])); return -1;
+            case kMtir: setVi(d.it, asU(x.vf[d.is].f[d.fsf])); return -1;
             case kMfir: setVf(d.it, _mm_set1_ps(asF(static_cast<uint32_t>(static_cast<int32_t>(s16(vi(d.is))))))); return -1;
             case kDiv: case kSqrt: case kRsqrt:
             {
-                const float s = vuF(v.vf[d.is].f[d.fsf]), t = vuF(v.vf[d.it].f[d.ftf]);
+                const float s = vuF(x.vf[d.is].f[d.fsf]), t = vuF(x.vf[d.it].f[d.ftf]);
                 float r;
                 if (d.lk == kDiv)
                     r = t != 0.0f ? s / t : (std::signbit(s) != std::signbit(t) ? -kFloatMax : kFloatMax);
@@ -939,7 +1045,18 @@ namespace shrek::vu1
             case kIbgtz: return s16(vi(d.is)) > 0 ? static_cast<int64_t>(d.target) : int64_t(-1);
             case kIblez: return s16(vi(d.is)) <= 0 ? static_cast<int64_t>(d.target) : int64_t(-1);
             case kIbgez: return s16(vi(d.is)) >= 0 ? static_cast<int64_t>(d.target) : int64_t(-1);
-            default: return lower(lo, pc, loi);
+            default:
+            {
+                // lower() works on the unit: the registers the instruction names go there and back (the flag
+                // instructions and XGKICK use none).
+                if (!Own || !(lo >> 31) || (((lo >> 6) & 0x1Fu) << 2 | (lo & 3u)) == 0x6C)
+                    return lower(lo, pc, loi);
+                v.vf[d.is] = x.vf[d.is];
+                v.vf[d.it] = x.vf[d.it];
+                const int64_t to = lower(lo, pc, loi);
+                x.vf[d.it] = v.vf[d.it];
+                return to;
+            }
             }
         }
 
@@ -952,6 +1069,10 @@ namespace shrek::vu1
             bool ending = false;
             uint32_t steps = 0;
             uint64_t pairs = 0; // added to the unit's count when the program stops
+            // The generated code's own (pairPlanned): the last pair's issue cycle and the last four's, and the zeros and
+            // signs of results whose flags nothing reads, for the sticky status bits.
+            uint64_t at = 0, history[4] = {};
+            __m128 zeros = _mm_setzero_ps(), signs = _mm_setzero_ps();
         };
         enum Next : int { kSequential = 0, kEnded = 1, kJumped = 2 };
 
@@ -977,7 +1098,17 @@ namespace shrek::vu1
                                 at = std::max(at, v.ready[d.readReg[k]][f]);
             if (v.qPending && !((up >> 31) & 1u) && (d.lk == kDiv || d.lk == kSqrt || d.lk == kRsqrt || d.lk == kWaitq))
                 at = std::max(at, v.qAt);
+            // The EFU likewise, let go a cycle before P changes (no pair can read P in that cycle but by MFP, which
+            // is a lower instruction as these are). An MFP does not wait: NGL's shell programs start the next ERCPR
+            // and then read the last one's result.
+            if (v.pPending && d.efu)
+                at = std::max(at, v.pAt - 1);
             v.cycle = v.now = at;
+            if (v.pPending && at >= v.pAt)
+            {
+                v.p = v.pendingP;
+                v.pPending = false;
+            }
             if (v.qPending && at >= v.qAt)
             {
                 v.q = v.pendingQ;
@@ -987,15 +1118,24 @@ namespace shrek::vu1
             __m128 arithResult = _mm_setzero_ps();
             const UpperKind kind = static_cast<UpperKind>(d.kind);
             if (kind == kUpperArith)
-                arithResult = d.arith(d);
+                arithResult = d.arith(v, d);
             else if (kind == kUpperScalar)
                 upper(up, u);
             const bool loi = (up >> 31) & 1u;
             if (d.xtop && d.xreg)
                 v.vi[d.xreg] = static_cast<uint16_t>(d.xtop == 1 ? g_vif.top : g_vif.itop);
-            const int64_t to = lowerFast(d, lo, pc, loi);
+            if (d.efu > 1 && v.pPending) // the one before lands as this one starts
+                v.p = v.pendingP;
+            const float heldP = v.p;
+            const int64_t to = lowerFast<false>(v, d, lo, pc, loi);
+            if (d.efu > 1)
+            {
+                v.pendingP = std::exchange(v.p, heldP);
+                v.pPending = true;
+                v.pAt = at + d.efu;
+            }
             if (kind == kUpperArith)
-                commitArith<Flags>(d, arithResult);
+                commitArith<Flags>(v, d, arithResult);
             else if (kind == kUpperScalar)
                 commitUpper(u);
             v.flagRing[v.flagAt++ & 7u] = Unit::Flags{at + 4, v.clip, v.status, v.mac};
@@ -1038,18 +1178,246 @@ namespace shrek::vu1
         {
             uint32_t addr, pairs;    // where in the code memory (pairs)
             const uint32_t *words;   // what it holds there
+            const uint8_t *entry;    // 1: jumps reach that pair, it can be started from (else the interpreter goes on to one)
             bool (*run)(Run &);      // from r.pc: true at the program's end, false to go on interpreting at r.pc
         };
-#define SHREK_VU1_PAIR(PC, LO, UP)                                                                                       \
-    L_##PC:                                                                                                            \
-    {                                                                                                                  \
-        static constexpr Decoded d = decodePair(LO, UP, PC);                                                           \
-        switch (pairStep<true>(d, LO, UP, PC, r))                                                                      \
-        {                                                                                                              \
-        case kSequential: break;                                                                                       \
-        case kEnded: rOut = r; return true;                                                                            \
-        default: goto dispatch;                                                                                        \
-        }                                                                                                              \
+
+        // What is known of each pair of a piece when it is generated. A pair is an entry (a label, reached by jumps) or
+        // runs only after the one before it: then which of the last three pairs wrote what it reads, whether a branch or
+        // the E bit waits, and whether anything sees its flags or its registers' timing are settled here instead of at
+        // each run. The results are the interpreter's, bit for bit (SHREK_VU_HASH=1 with and without SHREK_VU_COMPILED=0).
+        struct Plan
+        {
+            uint8_t depth = 0;      // pairs run since the last entry, 3 at most
+            uint8_t wait = 0;       // bits 0-2: it reads a field the pair 1, 2, 3 before it writes
+            bool afterBranch = false, afterEnd = false;
+            bool exit = false;      // another pair than the next may follow, or an entry does: the unit brought up to date
+            bool push = false;      // its flags may be read later (the flag ring)
+            bool flags = false;     // its MAC flags are seen (else only their sticky part counts)
+            bool ready = false;     // a pair after a jump may have to wait for what it writes
+            bool setsStatus = false; // FSSET
+            uint8_t clean = 0;      // Decoded::clean
+        };
+        constexpr bool isBranch(const Decoded &d) { return d.lk >= kB; }
+        constexpr bool scalarSetsMac(const Decoded &d) // OPMSUB, OPMULA; any other counts as one too
+        {
+            return d.kind == kUpperScalar && (d.up & 0x3Fu) != 0x3Fu && (d.up & 0x3Fu) != 0x3Du && (d.up & 0x3Fu) != 0x3Cu;
+        }
+        constexpr bool setsMac(const Decoded &d) { return d.kind == kUpperArith ? d.setsMac : scalarSetsMac(d); }
+        template <size_t N>
+        constexpr std::array<Plan, N / 2> planPiece(const uint32_t (&words)[N], const uint8_t (&entry)[N / 2], uint32_t addr)
+        {
+            constexpr size_t n = N / 2;
+            std::array<Plan, n> plan{};
+            std::array<Decoded, n> d{};
+            for (size_t k = 0; k < n; ++k)
+                d[k] = decodePair(words[2 * k], words[2 * k + 1], static_cast<uint32_t>((addr + k) * 8));
+            auto flagReader = [&](size_t k) { // FC*, FS*, FM*
+                return !(d[k].up >> 31) && !(d[k].lo >> 31) && (d[k].lo >> 25) >= 0x10 && (d[k].lo >> 25) <= 0x1C;
+            };
+            for (size_t k = 0; k < n; ++k)
+            {
+                Plan &p = plan[k];
+                p.depth = entry[k] || k == 0 ? 0 : static_cast<uint8_t>(std::min(plan[k - 1].depth + 1, 3));
+                if (p.depth)
+                {
+                    p.afterBranch = isBranch(d[k - 1]);
+                    p.afterEnd = (d[k - 1].up >> 30) & 1u;
+                }
+                for (size_t j = 1; j <= p.depth; ++j)
+                    for (int a = 0; a < 3; ++a)
+                        for (int b = 0; b < 2; ++b)
+                            if (d[k].readMask[a] & d[k - j].writeMask[b] && d[k].readReg[a] == d[k - j].writeReg[b])
+                                p.wait |= static_cast<uint8_t>(1u << (j - 1));
+                p.exit = p.depth == 0 || p.afterBranch || p.afterEnd || k + 1 == n || entry[k + 1];
+                p.setsStatus = !(d[k].up >> 31) && !(d[k].lo >> 31) && (d[k].lo >> 25) == 0x15;
+            }
+            for (size_t k = 0; k < n; ++k)
+            {
+                for (size_t m = k; m < n && m <= k + 4; ++m)
+                {
+                    if (plan[m].exit && m <= k + 3) plan[k].push = true;
+                    if (plan[m].exit && m <= k + 2) plan[k].ready = true;
+                    if (m > k && flagReader(m)) plan[k].push = true;
+                }
+            }
+            // The fields that hold an arithmetic result since the last entry (none with exponent 255: each is clamped).
+            std::array<uint8_t, 32> clean{};
+            for (size_t k = 0; k < n; ++k)
+            {
+                if (plan[k].depth == 0)
+                    clean = {15}; // vf0
+                const Decoded &e = d[k];
+                if (e.kind == kUpperArith)
+                {
+                    // Only the fields it writes count: the others' results are dropped.
+                    const uint32_t on = ((e.dest >> 3) & 1u) | ((e.dest >> 1) & 2u) | ((e.dest << 1) & 4u) | ((e.dest << 3) & 8u);
+                    if ((clean[e.fs] & on) == on) plan[k].clean |= 1u;
+                    if (e.operand == 2 || (e.operand == 0 && (clean[e.ft] & on) == on) || (e.operand == 1 && ((clean[e.ft] >> e.bc) & 1u)))
+                        plan[k].clean |= 2u; // Q is clamped as it is made
+                }
+                const uint32_t upWrites = e.kind == kUpperArith && !e.toAcc ? e.fd : 0u;
+                for (int b = 0; b < 2; ++b)
+                    if (e.writeMask[b])
+                    {
+                        const uint32_t reg = e.writeReg[b];
+                        if (reg == upWrites && b == 0)
+                            clean[reg] |= e.writeMask[b];
+                        else
+                            clean[reg] &= static_cast<uint8_t>(~e.writeMask[b]);
+                    }
+            }
+            for (size_t k = 0; k < n; ++k)
+                for (size_t m = k; m < n; ++m)
+                {
+                    if (m > k && !plan[m].setsStatus && setsMac(d[m]))
+                        break;
+                    if (plan[m].push || (m > k && plan[m].setsStatus))
+                    {
+                        plan[k].flags = true;
+                        break;
+                    }
+                }
+            return plan;
+        }
+
+        constexpr Decoded withClean(Decoded d, uint8_t clean)
+        {
+            d.clean = clean;
+            return d;
+        }
+
+        // pairStep for a pair of the generated code (d, p, lo, up and pc constants there).
+        [[gnu::always_inline]] inline int pairPlanned(Regs &x, const Decoded &d, const Plan &p, uint32_t lo, uint32_t up, uint32_t pc, Run &r)
+        {
+            Unit &v = g_vu1;
+            ++r.pairs;
+            const uint32_t k = pc >> 3;
+            uint64_t at = r.at + ((p.wait & 1u) ? 4u : 1u);
+            if (p.wait & 2u)
+                at = std::max(at, r.history[(k - 2u) & 3u] + 4u);
+            if (p.wait & 4u)
+                at = std::max(at, r.history[(k - 3u) & 3u] + 4u);
+            if (p.depth < 3)
+                for (int a = 0; a < 3; ++a)
+                    if (d.readMask[a])
+                        for (int f = 0; f < 4; ++f)
+                            if ((d.readMask[a] >> f) & 1u)
+                                at = std::max(at, v.ready[d.readReg[a]][f]);
+            const bool loi = (up >> 31) & 1u;
+            const bool divider = !loi && (d.lk == kDiv || d.lk == kSqrt || d.lk == kRsqrt || d.lk == kWaitq);
+            const bool slow = d.lk == kLowerSlow;
+            const UpperKind kind = static_cast<UpperKind>(d.kind);
+            if (divider && v.qPending)
+                at = std::max(at, v.qAt);
+            if (d.efu && v.pPending)
+                at = std::max(at, v.pAt - 1);
+            r.at = at;
+            r.history[k & 3u] = at;
+            if (p.exit || divider || slow)
+                v.cycle = v.now = at;
+            // Q and P land when a pair that reads them, or starts the next, comes.
+            if ((slow || d.efu) && v.pPending && at >= v.pAt)
+            {
+                v.p = v.pendingP;
+                v.pPending = false;
+            }
+            if ((divider || kind == kUpperScalar || (kind == kUpperArith && d.operand == 2)) && v.qPending && at >= v.qAt)
+            {
+                x.q = v.pendingQ;
+                v.qPending = false;
+            }
+            UpperResult u;
+            __m128 result = _mm_setzero_ps();
+            if (kind == kUpperArith)
+                result = d.arith(x, d);
+            else if (kind == kUpperScalar)
+                upperInline(x, up, u);
+            if (d.xtop && d.xreg)
+                v.vi[d.xreg] = static_cast<uint16_t>(d.xtop == 1 ? g_vif.top : g_vif.itop);
+            auto sticky = [&] { // the sticky flags of the results since the last whose flags were kept
+                const uint32_t z = _mm_movemask_ps(r.zeros) ? 1u : 0u, s = _mm_movemask_ps(r.signs) ? 1u : 0u;
+                v.status |= (z << 6) | (s << 7);
+                r.zeros = r.signs = _mm_setzero_ps();
+            };
+            if (p.setsStatus)
+                sticky();
+            int64_t to = -1;
+            if (d.efu > 1)
+            {
+                if (v.pPending)
+                    v.p = v.pendingP;
+                const float heldP = v.p;
+                to = lowerFast<true>(x, d, lo, pc, loi);
+                v.pendingP = std::exchange(v.p, heldP);
+                v.pPending = true;
+                v.pAt = at + d.efu;
+            }
+            else
+                to = lowerFast<true>(x, d, lo, pc, loi);
+            if (kind == kUpperArith)
+            {
+                if (p.flags && d.setsMac)
+                    sticky();
+                if (p.flags)
+                    commitArith<true>(x, d, result);
+                else
+                {
+                    commitArith<false>(x, d, result);
+                    if (d.setsMac)
+                    {
+                        const __m128 on = destMask(d.dest);
+                        r.zeros = _mm_or_ps(r.zeros, _mm_and_ps(on, _mm_cmpeq_ps(result, _mm_setzero_ps())));
+                        r.signs = _mm_or_ps(r.signs, _mm_and_ps(on, result));
+                    }
+                }
+            }
+            else if (kind == kUpperScalar)
+            {
+                if (scalarSetsMac(d))
+                    sticky();
+                commitUpperInline(x, u);
+            }
+            if (p.push)
+                v.flagRing[v.flagAt++ & 7u] = Unit::Flags{at + 4, v.clip, v.status, v.mac};
+            if (p.ready)
+                for (int a = 0; a < 2; ++a)
+                    if (d.writeMask[a])
+                        for (int f = 0; f < 4; ++f)
+                            if ((d.writeMask[a] >> f) & 1u)
+                                v.ready[d.writeReg[a]][f] = at + 4;
+            if (loi)
+                x.i = asF(lo);
+            if ((p.depth == 0 || p.afterEnd) && r.ending)
+            {
+                v.tpc = pc + 8;
+                return kEnded;
+            }
+            int next = kSequential;
+            r.pc = (pc + 8) & Unit::pcMask;
+            if ((p.depth == 0 || p.afterBranch) && r.branch >= 0)
+            {
+                const uint32_t target = static_cast<uint32_t>(r.branch) & Unit::pcMask;
+                r.branch = -1;
+                next = r.pc == target ? kSequential : kJumped;
+                r.pc = target;
+            }
+            if (isBranch(d) && to >= 0)
+                r.branch = to;
+            if ((up >> 30) & 1u)
+                r.ending = true;
+            return next;
+        }
+#define SHREK_VU1_PAIR(PIECE, K, PC, LO, UP)                                                                                       \
+    { \
+        static constexpr Plan p = kVu1Plan##PIECE[K]; \
+        static constexpr Decoded d = withClean(decodePair(LO, UP, PC), p.clean); \
+        switch (pairPlanned(x, d, p, LO, UP, PC, r)) \
+        { \
+        case kSequential: break; \
+        case kEnded: static_cast<Regs &>(g_vu1) = x; rOut = r; return true; \
+        default: goto dispatch; \
+        } \
     }
 #include "vu1_programs.inc"
 #undef SHREK_VU1_PAIR
@@ -1061,14 +1429,14 @@ namespace shrek::vu1
         {
             g_compiledStale = false;
             g_compiledAt.fill(nullptr);
-            if (!g_compiledOn || g_stepTrace)
+            if (!g_compiledOn || g_stepTrace || !g_stalls)
                 return;
             // The generated pairs keep the MAC / status / clip flags and the pipeline's timing as the interpreter does
-            // (pairStep<true>): NGL's programs read them (FSAND, FMAND, FC*).
+            // (pairPlanned): NGL's programs read them (FSAND, FMAND, FC*).
             for (const CompiledBlock &b : kCompiledBlocks)
                 if (std::memcmp(&(*g_unit).micro[b.addr * 2], b.words, b.pairs * 8) == 0)
                     for (uint32_t k = 0; k < b.pairs; ++k)
-                        g_compiledAt[b.addr + k] = b.run;
+                        g_compiledAt[b.addr + k] = b.entry[k] ? b.run : nullptr;
         }
 #endif
 
@@ -1076,6 +1444,9 @@ namespace shrek::vu1
         void interpret(uint32_t pc)
         {
             Unit &v = (*g_unit);
+            // NGL's texture unpack needs it: it finds a GS page (FBP) by adding an address, scaled down, to 2.5, and reads
+            // the sum's bits as FRAME. Rounded to nearest, a texture past a page's middle was unpacked a page too far.
+            const Rounding towardZero(g_unit == &g_vu1 ? kTowardZero | kNoDenormals : kTowardZero);
 #if SHREK_VU1_COMPILED
             if (g_compiledStale && g_unit == &g_vu1)
                 refreshCompiled();
@@ -1135,6 +1506,11 @@ namespace shrek::vu1
             (*g_unit).vi[0] = 0;
             const auto t0 = std::chrono::steady_clock::now();
             interpret(pcBytes & Unit::pcMask);
+            if ((*g_unit).pPending) // an EFU operation still in flight lands as the program ends
+            {
+                (*g_unit).p = (*g_unit).pendingP;
+                (*g_unit).pPending = false;
+            }
             if (g_stateHash) // SHREK_VU_HASH=1: the registers after every program, hashed (translated vs interpreted)
             {
                 const Unit &u = *g_unit;
@@ -1239,11 +1615,22 @@ namespace shrek::vu1
             const uint32_t cl = std::max(f.cl, 1u), wl = std::max(f.wl, 1u);
             uint32_t bitPos = 0;
             auto take = [&](uint32_t bits) -> uint32_t {
-                uint32_t v = 0;
-                std::memcpy(&v, data + bitPos / 8, bits / 8 ? bits / 8 : 1);
+                // Each size by itself: with the size a variable this was a call to memcpy for every element.
+                const uint8_t *at = data + bitPos / 8;
                 bitPos += bits;
-                if (bits < 32) v &= (1u << bits) - 1u;
-                return v;
+                if (bits == 32)
+                {
+                    uint32_t v;
+                    std::memcpy(&v, at, 4);
+                    return v;
+                }
+                if (bits == 16)
+                {
+                    uint16_t v;
+                    std::memcpy(&v, at, 2);
+                    return v;
+                }
+                return *at;
             };
             const uint32_t elemBits = vl == 3 ? 16 : 32u >> vl;
             for (uint32_t i = 0; i < num; ++i)
@@ -1424,19 +1811,55 @@ namespace shrek::vu1
     uint32_t programStart() { return g_programStart; }
     uint32_t programPc() { return g_pc; }
 
+    namespace
+    {
+        Unit g_vu0; // VU0 while it runs a microprogram (runVu0)
+    }
+
+    uint8_t *vu0Code()
+    {
+        alignas(16) static uint8_t code[4096];
+        return code;
+    }
+
+    bool vif0(const uint8_t *data, uint32_t bytes)
+    {
+        for (uint32_t at = 0; at + 4 <= bytes;)
+        {
+            uint32_t code;
+            std::memcpy(&code, data + at, 4);
+            at += 4;
+            const uint32_t cmd = (code >> 24) & 0x7Fu;
+            if (cmd == 0)
+                continue; // NOP
+            if (cmd != 0x4A)
+                return false;
+            const uint32_t size = dataBytes(code);
+            if (size > bytes - at)
+                return false;
+            for (uint32_t k = 0; k < size; k += 8)
+                std::memcpy(vu0Code() + (((code & 0xFFFFu) * 8u + k) & 0xFF8u), data + at + k, 8);
+            at += size;
+        }
+        return true;
+    }
+
     void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes)
     {
         // VU0 in micro mode shares its registers with macro mode (the EE's COP2 state in ctx): loaded, run, written back.
         // Its 4 KB of data and code are copied in and out (the unit's memories are VU1's size: addresses past 4 KB do
         // not wrap as VU0's do, nor reach VU1's registers).
-        static Unit vu0;
-        Unit &u = vu0;
+        Unit &u = g_vu0;
         for (int k = 1; k < 32; ++k)
             std::memcpy(u.vf[k].f, ctx->vu0_vf[k].f, 16);
         for (int k = 0; k < 16; ++k)
             u.vi[k] = static_cast<uint16_t>(ctx->vi[k]);
         u.vi[0] = 0;
-        std::memcpy(u.acc.f, ctx->vu0_acc.f, 16);
+        for (int f = 0; f < 4; ++f) // macro mode's ACC saturates at 0x7FFFFFFF: the overflow ACC keeps (accumulate)
+        {
+            const uint32_t bits = asU(ctx->vu0_acc.f[f]);
+            u.acc.f[f] = (bits & 0x7FFFFFFFu) == 0x7FFFFFFFu ? asF((bits & 0x80000000u) | 0x7F800000u) : vuF(asF(bits));
+        }
         u.q = ctx->vu0_q;
         u.p = ctx->vu0_p;
         u.i = ctx->vu0_i;
@@ -1460,7 +1883,12 @@ namespace shrek::vu1
             std::memcpy(ctx->vu0_vf[k].f, u.vf[k].f, 16);
         for (int k = 1; k < 16; ++k)
             ctx->vi[k] = u.vi[k];
-        std::memcpy(ctx->vu0_acc.f, u.acc.f, 16);
+        for (int f = 0; f < 4; ++f)
+        {
+            const uint32_t bits = asU(u.acc.f[f]);
+            const uint32_t out = (bits & 0x7FFFFFFFu) == 0x7F800000u ? bits | 0x7FFFFFFFu : bits;
+            std::memcpy(&ctx->vu0_acc.f[f], &out, 4);
+        }
         ctx->vu0_q = u.q;
         ctx->vu0_p = u.p;
         ctx->vu0_i = u.i;
@@ -1516,6 +1944,9 @@ namespace shrek::vu1
         std::snprintf(line, sizeof(line), "[shrek:vu1] time running programs %.2f s (%.2f s of it translating their GS packets; %.1f ns a pair without)\n",
                       g_vuNanos / 1e9, g_kickNanos / 1e9,
                       (*g_unit).pairs ? double(g_vuNanos - g_kickNanos) / double((*g_unit).pairs) : 0.0);
+        out += line;
+        std::snprintf(line, sizeof(line), "[shrek:vu0] programs %llu, pairs %llu, refused %llu, unfinished %llu\n", (unsigned long long)g_vu0.programs,
+                      (unsigned long long)g_vu0.pairs, (unsigned long long)g_vu0.refused, (unsigned long long)g_vu0.unfinished);
         out += line;
         if (g_stateHash)
         {

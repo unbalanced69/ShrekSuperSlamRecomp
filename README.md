@@ -1,5 +1,7 @@
 # Shrek SuperSlam — native PC port (work in progress)
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 A native Windows build of **DreamWorks Shrek SuperSlam** (PS2, USA, SLUS-21197), made by statically recompiling the
 game's MIPS executable to C++ and linking it against [BozoEngine](https://github.com/TheBozos/BozoEngine)'s runtime. It is
 not an emulator. **No game data is in this repository**: you build it from your own copy of the game.
@@ -32,6 +34,16 @@ the known release (`SHREK_SKIP_VERIFY=1` for another revision; expect breakage),
 `JOBS` caps parallel compiles (default: one per 4 GB of RAM; the generated C++ is ~76 MB). The window build fetches
 BozoEngine's pinned SDL3 and Dear ImGui at configure time; `SHREK_APP=0` builds a headless-only launcher.
 
+## RecompLauncher
+
+`recomplauncher.json` lets [RecompLauncher](https://recomplauncher.com) set the game up: the player picks their disc
+image and an FFmpeg shared build (win64, LGPL) folder, and its setup step (`ShrekSuperSlam.cmd --prepare`, which runs
+`scripts/recomplauncher-prepare.sh`) builds the game into the launcher's data folder (`recompdata/`: `disc/`, `build/`,
+`user/` for the memory cards, settings and logs). The build needs the same tools as above on the player's PC; it says
+which one is missing. After an update it builds again only when the sources or the disc changed. Play starts
+`ShrekSuperSlam.cmd`, which runs that build (or `build\shrek-recomp.exe` outside the launcher). The port has no
+self-updater. `scripts/package-release.sh v0.1.0` makes the release zip (committed sources only, the two files at its top).
+
 ## Run
 
 ```sh
@@ -46,7 +58,10 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `--iso` / `SHREK_ISO` | disc image to stream from (default: `disc.txt`'s `iso=`) |
 | `--frames` / `SHREK_FRAMES` | stop after N frames (0: run until the game ends) |
 | `--pad-script` / `SHREK_PAD_SCRIPT` | scripted controller input (BozoEngine pad script) |
-| `--card-dir` / `SHREK_CARD_DIR` | memory card folder (default: the user folder when playing, fresh cards in memory with a pad script) |
+| `--card-dir` / `SHREK_CARD_DIR` | memory card folder (default: the launcher's two cards when playing, fresh cards in memory with a pad script) |
+| `SHREK_CARD1`, `SHREK_CARD2` | the folder of the card in that slot, or `none` for an empty slot |
+| `SHREK_PAD2_SCRIPT` ... `SHREK_PAD4_SCRIPT` | scripted input for players 2-4 (checks) |
+| `SHREK_NET=host`, `SHREK_NET=join:ADDRESS` | online play without the launcher; `SHREK_NET_DELAY=N` (the guest's) sets the input delay in frames, `SHREK_NET_BIND=ADDRESS` (the host's) listens there only |
 | `--printf` / `SHREK_PRINTF=1` | print the game's own debug output |
 | `--headless` / `SHREK_HEADLESS=1` | no window, no sound output, no input but a pad script |
 | `--fullscreen` | start fullscreen (otherwise `video.ini`, edited with F2) |
@@ -73,6 +88,23 @@ SHREK_STATS=1 ./shrek.sh --headless --frames 600
 | `SHREK_UNLOCK_ALL=1` | turn on the game's own developer switch that unlocks every arena and character (checks; not saved to the card) |
 | `PS2X_USER_DIR=folder` | use that folder instead of `%APPDATA%\ShrekSuperSlam_Recomp` (tests) |
 
+## Online play
+
+Two PCs, one player each, over the internet or at home. Both run the game in step and send each other only the controller.
+
+1. Put both PCs on one VPN: [Tailscale](https://tailscale.com/download) (share your PC with your friend, or use one tailnet) or
+   [Radmin VPN](https://www.radmin-vpn.com/) (join the same network). In one house no VPN is needed.
+2. The host: launcher, Play online, Host game, and tells the other player the address shown beside the VPN's name.
+3. The guest: Play online, the address, Join game. Both games start. In the character select the guest presses START to join.
+
+- The host is player 1 and plays with their own memory cards. The guest is player 2 on a copy of them (`online/` in the user
+  folder, made new each time); the guest's own cards are not touched.
+- Both need the same version of this repository, built from their own disc: it is compared when they meet (`scripts/buildid.py`).
+- Port 21197, TCP and UDP. If Windows asks about the firewall on the host, allow the game (VPNs often count as public networks).
+- The controls answer a little later the longer the way: 2 frames at least, chosen from the ping. A PC too slow for the game slows
+  both. The Pause key does nothing online (the game's own START pause does).
+- If the other player leaves or the line drops for 10 seconds, the game says so and goes on alone.
+
 ## Launcher
 
 In a window the launcher comes first. **Home** shows whether your disc's files are ready, with **PLAY**. Its pages:
@@ -80,15 +112,27 @@ In a window the launcher comes first. **Home** shows whether your disc's files a
 - **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
   controllers connected now; Automatic gives player n the nth plugged in.
 - **Display**: window or full screen, resolution, render options (`video.ini`).
+- **Play online**: host or join a match with another PC (below, "Online play").
+- **Memory cards**: the card in each of the two slots, with its saves and free space, or no card; new cards by name. One
+  card cannot be in both slots: choosing it in the other swaps them. The game loads and saves on slot 1. Kept in
+  `launcher.ini`.
 - **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release, the IOP modules
   against what setup recorded.
 - **Debug options**: the game's own debug output, the end-of-run report, frame timing and frame captures
   (`launcher.ini`).
+- **Mods** (the button at the top right): the port's optional features, grouped, each on or off with its options:
+  Unlock Everything (the game's own developer switch; nothing about it goes on the memory card), HD texture packs,
+  texture upscaling and smoothing, sharp pixels, widescreen (16:9, 16:10, 21:9, 32:9: the game's camera made wider, the HUD
+  kept in shape, menus/movies 4:3, online always 4:3; `SHREK_ASPECT` for checks), anti-aliasing, the monitor's frame rate, debug output and frame timing
+  (`video.ini`, `launcher.ini`). **Installed packages** lists the texture packs in the user folder's `mods/` (each a
+  folder of `<identity>.png` replacements); **Install texture pack** copies a folder there.
 
 Escape or **< Back** returns to Home; a gamepad steers it too. `--no-launcher`, a pad script, `SHREK_HIDDEN=1` or a
 start from [RecompLauncher](https://recomplauncher.com) go straight to the game with the saved options.
-`SHREK_LAUNCHER_PAGE=controls|display|disc|debug` opens on a page, `SHREK_LAUNCHER_SHOT=file.png` saves its picture
-and closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY (checks).
+`SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page (`SHREK_LAUNCHER_MOD=<feature>|packages`: on
+the Mods page, that one), `SHREK_LAUNCHER_SHOT=file.png` saves its picture and closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses
+PLAY, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture first (checks; with `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0`,
+or the real mouse's position wins).
 
 ## Controls
 
@@ -103,8 +147,8 @@ A gamepad works as player 1's controller as soon as it is plugged in; a second o
 **Alt+Enter** switches full screen, **F2** opens the settings (controls, video), **F12** saves a screenshot, **Pause**
 pauses, and the backquote key held fast-forwards. Esc is Circle (back in the menus); closing the window ends the game.
 
-Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launcher.ini` too): the memory cards as folders `mc0` and `mc1`
-(one file per card file), the bindings in `input.ini` (which gamepad plays which player: `[player1] gamepad = 1`),
+Saves, settings and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp` (`launcher.ini` too): the memory cards as folders, `mc0` and `mc1`
+(Card 1 and Card 2) and `cards/<name>` (one file per card file), the bindings in `input.ini` (which gamepad plays which player: `[player1] gamepad = 1`),
 the video settings in `video.ini`.
 
 ## How it fits together
@@ -113,8 +157,8 @@ the video settings in `video.ini`.
 - `port/symbols.txt` — the executable ships without symbols; this map names its SDK functions (names and addresses only).
   Maintainers remake it with `scripts/symbolmap.sh <reference.elf>`; hand-checked names are in `port/symbols_reviewed.txt`.
 - `port/overrides.txt`, `src/port.cpp` — the port's replacements of game functions (NGL's flip ends each frame).
-- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), a VU interpreter (VU1, and NGL's VU0 programs;
-  pipeline stalls and flag timing modelled by cycle) and the GS translator, taken
+- `src/gs.cpp`, `src/vu1.cpp` — VIF1 (with NGL's interrupt handshake), VIF0's microcode uploads, a VU
+  interpreter (VU1, and NGL's and Havok's VU0 programs; pipeline stalls, flag, Q and P timing modelled by cycle) and the GS translator, taken
   from the Kung Fu Fighting port (the VU interpreter's origin is in `THIRD_PARTY.md`).
 - `src/launcher.cpp` — the launcher, adapted from the Kung Fu Fighting port's.
 - `scripts/vu1gen.py`, `port/vu1_programs.txt` — NGL's VU1 microcode, translated to C++ at build time from your copy
@@ -129,9 +173,6 @@ the video settings in `video.ini`.
   (`SHREK_GS_STATS=1`).
 - Memory cards are folders of files, not raw `.mcd` card images (emulators cannot read them directly).
 - VU0 microprograms run on the interpreter with VU1's memory size (no 4 KB wrap).
-- Melee in Gepetto's Workshop stops a few seconds into the match: the game's own fatal error, "max limit of objects
-  removed from the world (100)" (its physics removes the same objects again and again at the start). The other 15
-  arenas play.
 
 ## Contributing
 

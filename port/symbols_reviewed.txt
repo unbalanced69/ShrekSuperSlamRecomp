@@ -24,6 +24,7 @@ sceCdReadClock 0x2c9958 # libcdvd S command 1 with a 16-byte result; called by t
 sceSifSyncIop 0x433c08 # sceSifGetReg (syscall 122) & 0x40000 (SMFLAG IOP boot done) -> 1 else 0; called in a loop right after sceSifRebootIop (0x1c7da8/0x1c7dc0, 0x298ed0/0x298ee8)
 sceMtapInit 0x2b54f8 # sceSifInitRpc, sceSifBindRpc, "libmtap: Module version mismatch", "[libmtap.a = %d.%d, mtapman.irx = %d.%d]"
 sceMtapPortOpen 0x2b5618 # "sceMtapPortOpen: rpc error" (fno 1)
+mtapStatus 0x2b56f8 # libmtap, between PortClose and GetConnection: (port, int *connected, int *slots) copied out of MTAPMAN's report, no RPC (its SDK name is not known: BozoEngine's); the pad poll (0x117ed8) reads as many slots as it says
 sceMtapPortClose 0x2b5688 # "sceMtapPortClose: rpc error" (fno 2)
 sceMtapGetConnection 0x2b57d8 # "sceMtapGetConnection: rpc error" (fno 3)
 sceMtapChangeThreadPriority 0x2b5848 # "sceMtapChangeThreadPriority: rpc error" (fno 4)

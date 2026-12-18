@@ -101,6 +101,7 @@ scePadSetWarningLevel 0x2b52d0
 sceMtapInit 0x2b54f8
 sceMtapPortOpen 0x2b5618
 sceMtapPortClose 0x2b5688
+mtapStatus 0x2b56f8
 sceMtapGetConnection 0x2b57d8
 sceMtapChangeThreadPriority 0x2b5848
 sceMtapGetModVersion 0x2b58b8

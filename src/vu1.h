@@ -30,6 +30,13 @@ namespace shrek::vu1
     // COP2 state in ctx, its 4 KB data memory (`data`, updated) and code memory (`code`), from byte address pcBytes.
     void runVu0(R5900Context *ctx, uint8_t *data, const uint8_t *code, uint32_t pcBytes);
 
+    // VU0's 4 KB code memory: what runVu0 is given. Two images share it: NGL's, stored by the EE (0x332748, and again by
+    // the scene code at 0x12fe00), and Havok's, sent through VIF0 at the start of each physics step (0x3fad30).
+    uint8_t *vu0Code();
+    // A whole VIF0 transfer: its MPG codes go to vu0Code(). False if it holds a code this does not carry out (NOP and
+    // MPG are all the game sends).
+    bool vif0(const uint8_t *data, uint32_t bytes);
+
     // SHREK_VU_DUMP=folder: VU1's memories saved once, with the running program, when something odd is drawn.
     void dump(const char *why);
 

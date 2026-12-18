@@ -119,7 +119,19 @@ target_compile_definitions(shrek-recomp PRIVATE SHREK_SDRDRV_BASE=${SHREK_SDRDRV
 # SHREK_APP: the window, the PC's controllers and the sound output (BozoEngine's SDL3 layer, downloaded at configure).
 if(SHREK_APP)
   target_link_libraries(shrek-recomp PRIVATE bozo_app)
-  target_sources(shrek-recomp PRIVATE src/launcher.cpp) # the screen before the game (src/launcher.h)
+  # The screen before the game (src/launcher.h) and online play (src/netplay.h).
+  target_sources(shrek-recomp PRIVATE src/launcher.cpp src/netplay.cpp)
+  # What the game is made from, as one hash two PCs compare before they play (scripts/buildid.py). Looked at every build.
+  add_custom_target(shrek_build_id
+    COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/buildid.py" "${gen}/id/build_id.h" "${SHREK_ELF}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/port" "${SHREK_ENGINE_DIR}/runtime" "${SHREK_ENGINE_DIR}/tools"
+    BYPRODUCTS "${gen}/id/build_id.h"
+    VERBATIM)
+  add_dependencies(shrek-recomp shrek_build_id)
+  target_include_directories(shrek-recomp PRIVATE "${gen}/id")
+  if(WIN32)
+    target_link_libraries(shrek-recomp PRIVATE ws2_32 iphlpapi)
+  endif()
   target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=1)
 else()
   target_compile_definitions(shrek-recomp PRIVATE SHREK_APP=0)
@@ -136,7 +148,7 @@ add_custom_command(
   DEPENDS "${SHREK_ELF}" "${CMAKE_CURRENT_SOURCE_DIR}/port/vu1_programs.txt" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vu1gen.py"
   COMMENT "Translating the VU1 microcode"
   VERBATIM)
-set_source_files_properties(src/vu1.cpp PROPERTIES OBJECT_DEPENDS "${vu1_inc}")
+set_source_files_properties(src/vu1.cpp PROPERTIES OBJECT_DEPENDS "${vu1_inc}" COMPILE_OPTIONS "-msse4.1;-fconstexpr-steps=20000000")
 target_include_directories(shrek-recomp PRIVATE "${gen}/vu1")
 target_compile_definitions(shrek-recomp PRIVATE SHREK_VU1_COMPILED=1)
 if(WIN32)
