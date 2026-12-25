@@ -338,7 +338,9 @@ int main(int argc, char **argv)
         {
             session.begin(host.libraries().pad.input, d.runtime().memory.flat(), 32u << 20, [](const std::string &m) { bozo::app::notify(m); });
             host.libraries().pad.input = &session;
-            host.onFrame = [&session](uint64_t frame, const R5900Context *) { session.frameEnded(frame + 1); };
+            // The inputs exchanged once the frame's wait is over, not before it: read before, this PC's buttons were up
+            // to a frame older. Every PC sends and needs them that much later alike, so they have as long to arrive.
+            shrek::display::onWaited([&session, &host] { return session.frameEnded(host.framesEnded()); });
         }
         else
             host.onFrame = [&host](uint64_t, const R5900Context *) { host.setHostTimeScale(shrek::display::clockScale()); };

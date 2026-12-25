@@ -9,6 +9,7 @@
 #include "bozo/app/precise_sleep.h"
 #include "bozo/port.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -55,6 +56,9 @@ namespace shrek::display
         (void)online;
 #endif
     }
+
+    static std::function<double()> afterWait;
+    void onWaited(std::function<double()> waited) { afterWait = std::move(waited); }
 
     void frameEnd(uint64_t gameCycles)
     {
@@ -138,13 +142,59 @@ namespace shrek::display
         fields[at++ % fields.size()] = game / kField;
         shown = out;
         // Asleep for most of it, awake for the end: a sleep wakes up to a millisecond late.
-        if (out - now > std::chrono::milliseconds(2))
-            bozo::app::sleepUntil(out - std::chrono::milliseconds(1));
-        while (Clock::now() < out)
-            std::this_thread::yield();
+        const auto waitUntil = [](Clock::time_point when)
+        {
+            if (when - Clock::now() > std::chrono::milliseconds(2))
+                bozo::app::sleepUntil(when - std::chrono::milliseconds(1));
+            while (Clock::now() < when)
+                std::this_thread::yield();
+        };
+        shrek::gs::flush();
+        waitUntil(out);
         // The picture goes out on the schedule too: given out as its frame's work ended, earlier or later by that work,
         // some stayed up a refresh longer than others.
         shrek::gs::frameEnd(true);
+
+        // The next frame begun late: the game reads the pad as a frame begins, so the time a light frame leaves is waited
+        // before it, not after its work (the buttons aged by that wait before their picture went out). It begins early
+        // enough for the longest of the last two seconds' frames and 3 ms more. A frame's length is to the end of its
+        // work, or to its picture's going out when the translation's thread was still at it past its time. Not for a
+        // second after a frame that was late, nor while the frames are not a field each (movies, loads), nor online
+        // (the players' inputs are exchanged ahead). SHREK_LATE_START=0: never.
+        static const bool lateStart = [] { const char *e = std::getenv("SHREK_LATE_START"); return !(e && *e == '0'); }();
+        struct Begun
+        {
+            Clock::time_point start, out;
+        };
+        static std::array<Begun, 8> begun{}; // the last frames, by their number
+        static std::array<double, 120> works{};
+        static size_t workAt = 0;
+        static uint64_t seenOut = 0;
+        static int hold = 60; // frames until the next may begin late
+        begun[frameNo % begun.size()] = {lastEnd, out};
+        works[workAt++ % works.size()] = lastEnd == Clock::time_point{} ? 0.0 : Seconds(now - lastEnd).count();
+        const bool steady = std::fabs(sum - 8.0) < 0.2 && std::fabs(game / kField - 1.0) < 0.1;
+        bool wasLate = !steady || Seconds(now - out).count() > 0.0005;
+        if (const shrek::gs::Published p = shrek::gs::published(); p.count > seenOut && p.count + begun.size() > frameNo)
+        {
+            seenOut = p.count;
+            const Begun &b = begun[p.count % begun.size()];
+            const Clock::time_point at{std::chrono::nanoseconds(p.at)};
+            if (Seconds(at - b.out).count() > 0.001)
+            {
+                works[workAt++ % works.size()] = Seconds(at - b.start).count();
+                wasLate = wasLate || Seconds(at - b.out).count() > 0.004;
+            }
+        }
+        hold = wasLate ? 60 : std::max(0, hold - 1);
+        if (lateStart && !onlineGame && hold == 0)
+        {
+            const double spare = kField / scale - *std::max_element(works.begin(), works.end()) - 0.003;
+            if (spare > 0.001)
+                waitUntil(out + std::chrono::duration_cast<Clock::duration>(Seconds(std::min(spare, 0.012))));
+        }
+        if (afterWait)
+            due += std::chrono::duration_cast<Clock::duration>(Seconds(afterWait()));
         lastEnd = Clock::now();
 #else
         (void)gameCycles;

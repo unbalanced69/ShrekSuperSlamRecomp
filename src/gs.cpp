@@ -1305,7 +1305,17 @@ namespace shrek::gs
             // Not the screen's effect passes: strips that copy the frame or an image the GPU holds (a glow drawn back over
             // the frame), and untextured ones (its masks). Nor the 2D before the frame's first 3D: a backdrop (a menu's
             // sky), stretched to the wider picture's edges.
-            if (squeeze != 1.0f && !(toMain && type == 6 && count == 2 && tme && gpuSource < 0 && g->triangles > 0 &&
+            // Mirrored or turned 2D comes as triangles (the character select's left and right arrows), told from 3D and its
+            // flat particles by the depth of NGL's front layer, 0xFFFFF0, at every corner.
+            const auto frontLayer = [&]
+            {
+                for (size_t k = 0; k < static_cast<size_t>(count); ++k)
+                    if (v[k].z < 0xFFFFF0u || v[k].z != v[0].z || v[k].q != 1.0f)
+                        return false;
+                return true;
+            };
+            if (squeeze != 1.0f && !(toMain && tme && gpuSource < 0 && g->triangles > 0 &&
+                                     ((type == 6 && count == 2) || (type >= 3 && type <= 5 && count == 3 && frontLayer())) &&
                                      std::abs(v[1].x - v[0].x) < static_cast<int32_t>(g->screen.width * 16.0f * 0.9f)))
                 squeeze = 1.0f;
             const float centreX = g->screen.originX + g->screen.width * 0.5f;
@@ -2164,6 +2174,7 @@ namespace shrek::gs
             std::vector<std::vector<Command>> spare;
             std::vector<Command> gathering;
             int framesQueued = 0;
+            Published published;
             bool stopping = false;
             std::thread thread;
 
@@ -2206,6 +2217,10 @@ namespace shrek::gs
                         if (c.kind == kFrameEnd)
                         {
                             std::lock_guard<std::mutex> lock(m);
+                            if (c.arg)
+                                published = {published.count + 1,
+                                             std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 std::chrono::steady_clock::now().time_since_epoch()).count()};
                             --framesQueued;
                             done.notify_all();
                         }
@@ -2243,6 +2258,19 @@ namespace shrek::gs
             else if (g_worker->gathering.size() >= 4096)
                 g_worker->handOver();
         }
+    }
+
+    void flush()
+    {
+        if (g_worker)
+            g_worker->handOver();
+    }
+    Published published()
+    {
+        if (!g_worker)
+            return {};
+        std::lock_guard<std::mutex> lock(g_worker->m);
+        return g_worker->published;
     }
 
     void stop()

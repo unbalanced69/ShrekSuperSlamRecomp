@@ -1933,7 +1933,7 @@ namespace shrek::net
         impl_->notify = std::move(notify);
     }
 
-    void Session::frameEnded(uint64_t frames)
+    double Session::frameEnded(uint64_t frames)
     {
         Impl &s = *impl_;
         const uint32_t now = static_cast<uint32_t>(frames);
@@ -1989,6 +1989,7 @@ namespace shrek::net
                 if (const double took = std::chrono::duration<double>(Clock::now() - from).count(); took > 0.001)
                 {
                     ++s.waits;
+                    hurrying = true;
                     s.waited += took;
                 }
             }
@@ -2004,8 +2005,9 @@ namespace shrek::net
             if (s.notify)
                 s.notify(tell);
         }
-        if (hurrying)
-            std::this_thread::sleep_for(milliseconds(1));
+        // The frames keep to a schedule, so a sleep here gave nothing back (the next wait was that much shorter): the
+        // schedule itself moves, until this PC's frames no longer begin before the others' inputs are in.
+        return hurrying ? 0.001 : 0.0;
     }
 
     void Session::read(uint32_t frame, int player, bozo::libs::PadInputState &out)

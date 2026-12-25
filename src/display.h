@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 namespace shrek::display
 {
@@ -13,6 +14,9 @@ namespace shrek::display
     // loads, as on the console), so the game and its sound keep real time. NVL's movies need nothing of their own: NVL
     // decodes each picture into a texture that NGL draws like any other.
     void frameEnd(uint64_t gameCycles);
+    // Called at the end of each frameEnd, its wait over and before the next frame begins (set before the game runs).
+    // Returns the seconds the schedule is to be put back (online: this PC runs ahead of the others).
+    void onWaited(std::function<double()> waited);
 
     // The game's speed on the host's clock: 1, or a hair under or over while its frames are lined up with the monitor's
     // refreshes (FreeHost::setHostTimeScale).

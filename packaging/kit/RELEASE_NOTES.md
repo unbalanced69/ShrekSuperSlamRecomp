@@ -8,6 +8,13 @@ Saves and settings live in `%APPDATA%\ShrekSuperSlam_Recomp`, so updating is jus
 
 **In @VERSION@**
 
+- Matches no longer drop frames for seconds at a time in some scenes at high resolutions (a picture there took 27 ms at 7680x2160 on an RTX 3070, now 11 ms).
+- Less input lag: the game reads the buttons as late as it safely can. Menus gain the most.
+- Less input lag online too (about 15 ms), and a PC that gets ahead of the others no longer waits on every frame for the rest of the match. Everyone in a room needs this version.
+- Widescreen and ultrawide: the left and right arrows of the character select sit beside "Team" again.
+
+**In 0.1.1**
+
 - Started from RecompLauncher, the game now opens its own launcher first (in desktop and Big Picture modes), so Mods, Netplay and Memory cards can be reached from there too.
 - Widescreen and ultrawide: the menu scroll no longer shows scrambled pieces for a few frames after backing out of the multiplayer character select.
 

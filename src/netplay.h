@@ -145,7 +145,8 @@ namespace shrek::net
         // checksums.
         void begin(bozo::libs::PadInput *local, const uint8_t *memory, size_t bytes, std::function<void(const std::string &)> notify);
         // `frames` have ended: sends this PC's input, waits for the others'. Returns at once when someone has gone.
-        void frameEnded(uint64_t frames);
+        // The result: the seconds this PC's frames are to be put back, a little a frame while it runs ahead.
+        double frameEnded(uint64_t frames);
         void read(uint32_t frame, int player, bozo::libs::PadInputState &out) override;
         void rumble(int player, bool small, uint8_t large) override;
         void stop(); // any thread: a waiting frameEnded returns

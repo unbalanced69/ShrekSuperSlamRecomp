@@ -37,6 +37,16 @@ namespace shrek::gs
     // The game's frame ends: the frame built since the last end is published (unless `publish` is false: a movie
     // picture is shown instead). Called once per game frame.
     void frameEnd(bool publish);
+    // What the game has sent so far handed to the translation's thread (it otherwise goes a few thousand quadwords at a
+    // time): before a wait for the frame's end, so that only the end is left to do then.
+    void flush();
+    // The published frames the thread has finished, and when the last of them went out (steady clock, nanoseconds).
+    struct Published
+    {
+        uint64_t count = 0;
+        int64_t at = 0;
+    };
+    Published published();
 
     // Widescreen (any thread, live): the picture's shape, width over height (0: the game's 4:3), and who is told the
     // shape of each picture as it is published (bozo::app::setPictureAspect). A frame after one that drew 3D is shown
