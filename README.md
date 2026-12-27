@@ -1,6 +1,7 @@
 # Shrek SuperSlam — native PC port (work in progress)
 
 <a href="https://recomplauncher.com/game/shreksuperslamrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+<a href="https://quiverlauncher.com/apps/shrek-superslam-shrek-superslam-pc"><img src="https://quiverlauncher.com/badges/available-on-quiver.png" alt="Available on Quiver Launcher" height="48"></a>
 
 A native Windows build of **DreamWorks Shrek SuperSlam (USA, SLUS-21197)** for the PlayStation 2, made by statically
 recompiling the game's EE executable to C++ with [BozoEngine](https://github.com/TheBozos/BozoEngine) and linking it
