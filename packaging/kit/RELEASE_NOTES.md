@@ -8,6 +8,12 @@ Saves and settings live in `%APPDATA%\ShrekSuperSlam_Recomp`, so updating is jus
 
 **In @VERSION@**
 
+- A new Controls page, in the launcher and in the game's settings (F2): the keyboard and every connected gamepad listed with who plays on it, one device's buttons at a time on a redrawn controller, and Nintendo names for Switch controllers.
+- The rumble test works in the launcher.
+- The launcher's window stays until the game's is open, so the game has the keyboard straight away.
+
+**In 0.1.2**
+
 - Matches no longer drop frames for seconds at a time in some scenes at high resolutions (a picture there took 27 ms at 7680x2160 on an RTX 3070, now 11 ms).
 - Less input lag: the game reads the buttons as late as it safely can. Menus gain the most.
 - Less input lag online too (about 15 ms), and a PC that gets ahead of the others no longer waits on every frame for the rest of the match. Everyone in a room needs this version.

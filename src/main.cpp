@@ -363,6 +363,7 @@ int main(int argc, char **argv)
         w.title = id.title;
         w.videoSettings = true; // video.ini (F2's Video tab) and --fullscreen over it
         w.stats = windowStats;
+        w.onOpened = shrek::launcher::handOver;
         // SHREK_CAPTURE=300,900: the picture saved as a PNG after those game frames (SHREK_CAPTURE_DIR, else the current
         // folder); SHREK_HIDDEN=1: no window shown, the renderer's picture captured (checks). Captures are pictures of
         // the game: keep them out of the repository.

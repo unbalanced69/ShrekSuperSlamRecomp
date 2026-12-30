@@ -730,6 +730,22 @@ namespace shrek::launcher
         return out;
     }
 
+    namespace
+    {
+        SDL_Window *g_kept = nullptr; // the launcher's window between PLAY and the game's window
+    }
+
+    void handOver(SDL_Window *game)
+    {
+        if (!g_kept)
+            return;
+        // Not over a program the player went to meanwhile.
+        if (SDL_GetWindowFlags(g_kept) & SDL_WINDOW_INPUT_FOCUS)
+            SDL_RaiseWindow(game);
+        SDL_DestroyWindow(g_kept);
+        g_kept = nullptr;
+    }
+
     bool run(const std::string &discDir, const std::string &iso, Choices &choices, net::Session &session)
     {
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
@@ -756,6 +772,33 @@ namespace shrek::launcher
             return true;
         }
         SDL_GL_SetSwapInterval(1);
+        // SHREK_LAUNCHER_PADS=ps5,xbox: virtual gamepads plugged in, to see the Controls page with them (tests).
+        if (const char *list = std::getenv("SHREK_LAUNCHER_PADS"); list && *list)
+        {
+            const std::string names = list;
+            for (size_t from = 0; from < names.size();)
+            {
+                const size_t comma = std::min(names.find(',', from), names.size());
+                const bool xbox = names.substr(from, comma - from) == "xbox";
+                SDL_VirtualJoystickDesc desc;
+                SDL_INIT_INTERFACE(&desc);
+                desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                desc.vendor_id = xbox ? 0x045E : 0x054C;
+                desc.product_id = xbox ? 0x02EA : 0x0CE6;
+                desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+                desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                desc.name = xbox ? "Xbox One Controller (test)" : "DualSense Controller (test)";
+                desc.Rumble = [](void *, Uint16 low, Uint16 high)
+                {
+                    std::fprintf(stderr, "shrek-recomp: virtual gamepad rumble %u %u at %llu ms\n", low, high,
+                                 static_cast<unsigned long long>(SDL_GetTicks()));
+                    return true;
+                };
+                if (!SDL_AttachVirtualJoystick(&desc))
+                    std::fprintf(stderr, "shrek-recomp: no virtual gamepad: %s\n", SDL_GetError());
+                from = comma + 1;
+            }
+        }
         bozo::app::Panel panel;
         if (!panel.init(window, context))
         {
@@ -803,6 +846,7 @@ namespace shrek::launcher
                 if (float x = 0, y = 0; std::sscanf(point.c_str(), "%f,%f", &x, &y) == 2)
                     clicks.emplace_back(x, y);
         }
+        constexpr int kClicksFrom = 40;
         int clickFrame = 0;
         std::string debugStatus, cardStatus;
         std::vector<Card> cards = readCards(choices);
@@ -932,20 +976,31 @@ namespace shrek::launcher
             }
             if (session.phase() == net::Phase::Ready)
                 break; // met: into the game
-            if (!clicks.empty() && ++clickFrame >= 10)
+            if (!clicks.empty() && ++clickFrame >= kClicksFrom)
             {
-                const int step = clickFrame - 10, index = step / 8;
-                if (index < static_cast<int>(clicks.size()))
+                // As SDL's events: Dear ImGui's SDL backend puts the real cursor back each frame but while a button it saw
+                // go down is held. The window settles first: its opening focus events can drop a click.
+                const int step = clickFrame - kClicksFrom, index = step / 8;
+                if (index < static_cast<int>(clicks.size()) && (step % 8 == 0 || step % 8 == 4))
                 {
-                    ImGuiIO &io = ImGui::GetIO();
-                    const float s = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
-                    const ImVec2 at(clicks[index].x / s, clicks[index].y / s);
+                    const float density = std::max(SDL_GetWindowPixelDensity(window), 0.1f);
+                    SDL_Event event{};
                     if (step % 8 == 0)
-                        io.AddMousePosEvent(at.x, at.y);
-                    else if (step % 8 == 2)
-                        io.AddMouseButtonEvent(0, true);
-                    else if (step % 8 == 4)
-                        io.AddMouseButtonEvent(0, false);
+                    {
+                        event.type = SDL_EVENT_MOUSE_MOTION;
+                        event.motion.windowID = SDL_GetWindowID(window);
+                        event.motion.x = clicks[index].x / density;
+                        event.motion.y = clicks[index].y / density;
+                        SDL_PushEvent(&event);
+                        event = {};
+                    }
+                    event.type = step % 8 == 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                    event.button.windowID = SDL_GetWindowID(window);
+                    event.button.button = SDL_BUTTON_LEFT;
+                    event.button.down = step % 8 == 0;
+                    event.button.x = clicks[index].x / density;
+                    event.button.y = clicks[index].y / density;
+                    SDL_PushEvent(&event);
                 }
             }
             panel.drawPages([&] {
@@ -2085,7 +2140,7 @@ namespace shrek::launcher
             });
             if (autoplay && shotFrames == 0 && disc.ready)
                 play = true;
-            if (shot && *shot && ++shotFrames == 10 + 8 * static_cast<int>(clicks.size()) + 6 + shotWait)
+            if (shot && *shot && ++shotFrames == (clicks.empty() ? 10 : kClicksFrom) + 8 * static_cast<int>(clicks.size()) + 6 + shotWait)
             {
                 using ReadPixels = void (*)(int, int, int, int, unsigned, unsigned, void *); // x64: one calling convention
                 const auto readPixels = reinterpret_cast<ReadPixels>(SDL_GL_GetProcAddress("glReadPixels"));
@@ -2109,7 +2164,10 @@ namespace shrek::launcher
             save(choices); // the cards, and the debug options as last used
         panel.shutdown();
         SDL_GL_DestroyContext(context);
-        SDL_DestroyWindow(window);
+        if (play)
+            g_kept = window; // until the game's window opens (handOver)
+        else
+            SDL_DestroyWindow(window);
         return play;
     }
 }

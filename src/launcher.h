@@ -8,6 +8,8 @@
 #include <array>
 #include <string>
 
+struct SDL_Window;
+
 namespace shrek::net
 {
     class Session;
@@ -49,6 +51,10 @@ namespace shrek::launcher
     // video::loadAtStartup first. `discDir` and `iso` are the files the game will run from. A match met on the Online
     // page counts as PLAY: `session` is then Ready.
     bool run(const std::string &discDir, const std::string &iso, Choices &choices, net::Session &session);
+
+    // The game's window is open: the launcher's, kept since PLAY so the keyboard stays with this program, hands it the
+    // focus and closes. Nothing to do when the launcher did not run.
+    void handOver(SDL_Window *game);
 
     // The choices' cards as folders ("none": an empty slot).
     std::array<std::string, 2> cardFolders(const Choices &choices);

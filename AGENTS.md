@@ -41,8 +41,8 @@ that happens, re-run setup.sh's `cmake -S . -B build -G Ninja ...` line. The run
   `PS2X_AUDIO_MUTE=1`, `SHREK_CAPTURE=frames` + `SHREK_CAPTURE_DIR`, `SHREK_WINDOW_STATS=1`, `SHREK_STATS=1`,
   `PS2X_PROFILE=from:to:file`, `SHREK_ASPECT=16:9`.
 - Launcher pictures: `SHREK_LAUNCHER_PAGE=...`, `SHREK_LAUNCHER_NET=...`, `SHREK_LAUNCHER_CLICKS=x,y;...`,
-  `SHREK_LAUNCHER_SHOT=file.png`, `SHREK_LAUNCHER_WAIT=frames`. Scripted clicks can be ignored when the window is not
-  focused: rerun before suspecting the UI.
+  `SHREK_LAUNCHER_SHOT=file.png`, `SHREK_LAUNCHER_WAIT=frames`. `SHREK_LAUNCHER_PADS=ps5,xbox`
+  plugs in virtual gamepads. A click on a player opens its controller list, and the next click only closes it.
 - Online without the launcher: `SHREK_NET=host` / `SHREK_NET=join:127.0.0.1` with `SHREK_NET_BIND=127.0.0.1`,
   `SHREK_NET_PLAYERS=2..4`, `SHREK_NET_NAME`, `SHREK_NET_PASSWORD`, `SHREK_NET_MOVE=from:to`, `SHREK_NET_SAY=text`.
   A good online check: a host and 1-3 guests on this PC, hidden, same `--frames` and `SHREK_CAPTURE`; every

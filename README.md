@@ -138,7 +138,8 @@ with a report (`SHREK_STATS=1` for more).
 
 The launcher comes first. **Home** shows whether your disc's files are ready, with **PLAY**. Its pages:
 
-- **Controls**: each player's keyboard and gamepad bindings, players 1 to 4 (`input.ini`). Clicking a player lists the
+- **Controls**: the keyboard and gamepads connected now, and each player's bindings, players 1 to 4 (`input.ini`). Clicking a
+  connected device shows its buttons on the controller; a label picks the button to change. Clicking a player lists the
   controllers connected now; Automatic gives player n the nth plugged in.
 - **Display**: window or full screen, resolution, render options (`video.ini`).
 - **Netplay**: lobbies on your network, a room of up to four PCs with chat (below, "Netplay").
@@ -163,8 +164,8 @@ and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`.
 
 Checks of the launcher: `SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page
 (`SHREK_LAUNCHER_MOD=<feature>|packages`: on the Mods page, that one), `SHREK_LAUNCHER_SHOT=file.png` saves its picture and
-closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture
-first (with `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0`, or the real mouse's position wins).
+closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY, `SHREK_LAUNCHER_PADS=ps5,xbox` plugs in virtual gamepads, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture
+first.
 
 ### Netplay
 
