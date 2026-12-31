@@ -164,7 +164,7 @@ and logs are kept in `%APPDATA%\ShrekSuperSlam_Recomp`.
 
 Checks of the launcher: `SHREK_LAUNCHER_PAGE=controls|display|online|cards|disc|debug|mods` opens on a page
 (`SHREK_LAUNCHER_MOD=<feature>|packages`: on the Mods page, that one), `SHREK_LAUNCHER_SHOT=file.png` saves its picture and
-closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY, `SHREK_LAUNCHER_PADS=ps5,xbox` plugs in virtual gamepads, `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture
+closes it, `SHREK_LAUNCHER_AUTOPLAY=1` presses PLAY, `SHREK_LAUNCHER_PADS=ps5,xbox` plugs in virtual gamepads (`SHREK_LAUNCHER_STICK=x,y`: their left stick held there, in percent), `SHREK_LAUNCHER_CLICKS=x,y;...` clicks those points of the picture
 first.
 
 ### Netplay
@@ -218,7 +218,10 @@ runs that build (or `build\shrek-recomp.exe` outside the launcher). The port has
 | Q, E, Left Shift, Right Shift | L1, R1, L2, R2 |
 | Enter, Tab | Start, Select |
 
-A gamepad works as player 1's controller as soon as it is plugged in; a second one is player 2. **F11** or
+A gamepad works as player 1's controller as soon as it is plugged in; a second one is player 2.
+Two sliders on the Controls page set its sticks: **Stick dead zone** (more if the character or a menu moves by itself)
+and **Full push at** (less if a full push does not always count as one).
+**F11** or
 **Alt+Enter** switches full screen, **F2** opens the settings (controls, video), **F12** saves a screenshot, **Pause**
 pauses, and the backquote key held fast-forwards. Esc is Circle (back in the menus); closing the window ends the game.
 

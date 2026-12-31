@@ -794,6 +794,24 @@ namespace shrek::launcher
                                  static_cast<unsigned long long>(SDL_GetTicks()));
                     return true;
                 };
+                // SHREK_LAUNCHER_STICK=x,y: their left stick held there, in percent (tests of the dead zone; in the game too).
+                desc.Update = [](void *) {
+                    static const std::array<int, 2> held = [] {
+                        std::array<int, 2> at{};
+                        if (const char *e = std::getenv("SHREK_LAUNCHER_STICK"))
+                            std::sscanf(e, "%d,%d", &at[0], &at[1]);
+                        return at;
+                    }();
+                    int count = 0;
+                    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+                    for (int n = 0; n < count; ++n)
+                        if (SDL_Joystick *stick = SDL_IsJoystickVirtual(ids[n]) ? SDL_GetJoystickFromID(ids[n]) : nullptr)
+                        {
+                            for (int axis = 0; axis < 2; ++axis)
+                                SDL_SetJoystickVirtualAxis(stick, axis, static_cast<Sint16>(std::clamp(held[static_cast<size_t>(axis)], -100, 100) * 32767 / 100));
+                        }
+                    SDL_free(ids);
+                };
                 if (!SDL_AttachVirtualJoystick(&desc))
                     std::fprintf(stderr, "shrek-recomp: no virtual gamepad: %s\n", SDL_GetError());
                 from = comma + 1;

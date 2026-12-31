@@ -8,6 +8,13 @@ Saves and settings live in `%APPDATA%\ShrekSuperSlam_Recomp`, so updating is jus
 
 **In @VERSION@**
 
+- Gamepad sticks: a small dead zone, so a worn stick's drift no longer moves the character, and a push counts as full a little before the stick's edge, which many modern sticks never quite reach.
+- The launcher's menus have a larger dead zone: a drifting stick no longer scrolls the page.
+- Two new sliders on the Controls page set them for each player: Stick dead zone and Full push at.
+- Online: everyone in a room needs this version.
+
+**In 0.1.3**
+
 - A new Controls page, in the launcher and in the game's settings (F2): the keyboard and every connected gamepad listed with who plays on it, one device's buttons at a time on a redrawn controller, and Nintendo names for Switch controllers.
 - The rumble test works in the launcher.
 - The launcher's window stays until the game's is open, so the game has the keyboard straight away.
