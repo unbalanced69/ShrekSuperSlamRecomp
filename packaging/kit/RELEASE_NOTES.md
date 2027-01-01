@@ -8,6 +8,11 @@ Saves and settings live in `%APPDATA%\ShrekSuperSlam_Recomp`, so updating is jus
 
 **In @VERSION@**
 
+- Playing with the keyboard or mouse while a gamepad is connected: a gamepad resting a little off the middle no longer takes that from a held key, so a held direction is always a full push.
+- Online: everyone in a room needs this version.
+
+**In 0.1.5**
+
 - Setup and RecompLauncher take a `.chd` disc image too. It is unpacked into the game's folder (about 1.8 GB more).
 - Another revision of the USA disc, built with `SHREK_SKIP_VERIFY=1`, no longer leaves the launcher at "Disc not ready" with PLAY disabled. Such a revision is untested, and online rooms need everyone on the same one.
 - Setup no longer crashes on a disc path with letters outside the PC's language, and RecompLauncher shows the real reason when a disc is refused.
