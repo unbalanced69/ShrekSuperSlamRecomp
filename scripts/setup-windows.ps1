@@ -4,7 +4,7 @@
 #   1. Checks the tools the build needs: Git for Windows (its bash runs the scripts), Python 3.8+, and a C++ compiler
 #      (Visual Studio 2022 or its Build Tools with "C++ Clang tools for Windows", or MSYS2 GCC). Offers to install what
 #      is missing with winget, or opens its download page.
-#   2. Asks for your disc image (.iso, .cue or .bin) in a file window; the one used last time is offered first.
+#   2. Asks for your disc image (.iso, .cue, .bin or .chd) in a file window; the one used last time is offered first.
 #   3. Finds FFmpeg's development files (the movies), or offers to download the LGPL shared build into ffmpeg\ here.
 #   4. Builds the game with scripts/setup.sh (the first build takes a while; later ones only rebuild what changed).
 #   5. Offers Start menu and desktop shortcuts to the game.
@@ -141,7 +141,7 @@ if (-not $Disc) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Title = "Your $game (USA, SLUS-21197) disc image"
-    $dialog.Filter = "Disc images (*.iso;*.cue;*.bin)|*.iso;*.cue;*.bin|All files (*.*)|*.*"
+    $dialog.Filter = "Disc images (*.iso;*.cue;*.bin;*.chd)|*.iso;*.cue;*.bin;*.chd|All files (*.*)|*.*"
     if ($last -and (Test-Path -LiteralPath $last)) {
         $dialog.InitialDirectory = Split-Path -Parent $last
         $dialog.FileName = Split-Path -Leaf $last

@@ -75,10 +75,18 @@ fi
 
 echo "progress 0.02 Reading your disc"
 discdir="$data/disc"
-if ! "$python" -I scripts/disc.py "$game" "$discdir" > "$data/disc.log" 2>&1; then
+case "$game" in *.[cC][hH][dD]) echo "progress 0.03 Unpacking your .chd (this takes a minute)" ;; esac
+bash scripts/extract.sh "$python" "$game" "$data" > "$data/disc.log" 2>&1
+status=$?
+if [ "$status" -ne 0 ]; then
   cat "$data/disc.log"
+  if [ "$status" -eq 3 ]; then # the .chd reader: the PC's tools or its connection, not the disc
+    echo "The .chd reader couldn't be built. It needs Visual Studio's \"C++ Clang tools for Windows\" and, the first time, an"
+    echo "internet connection. Check those, then press Set Up again (or choose the disc as an .iso)."
+    exit 1
+  fi
   why=$(tail -n 1 "$data/disc.log")
-  case "$why" in "disc.py: "*) why="${why#disc.py: }." ;; *) why="That file isn't a disc image this port can read." ;; esac
+  case "$why" in "disc.py: "* | "chd2iso: "*) why="${why#*: }." ;; *) why="That file isn't a disc image this port can read." ;; esac
   echo "wrong-input game $why This port needs Shrek SuperSlam (USA, SLUS-21197)."
   exit 1
 fi

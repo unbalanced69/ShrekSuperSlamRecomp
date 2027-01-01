@@ -6,8 +6,8 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your disc image of Shrek SuperSlam (USA, SLUS-21197): .iso, or .bin/.cue",
-      "formats": [{ "type": "file", "extensions": ["iso", "bin", "cue"] }],
+      "label": "Your disc image of Shrek SuperSlam (USA, SLUS-21197): .iso, .bin/.cue or .chd",
+      "formats": [{ "type": "file", "extensions": ["iso", "bin", "cue", "chd"] }],
       "check": { "ids": ["SLUS-21197"] }
     },
     {

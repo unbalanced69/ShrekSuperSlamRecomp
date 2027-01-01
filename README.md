@@ -43,7 +43,7 @@ Windows 10/11 with:
   `scripts/toolchain.sh` finds either;
 - **FFmpeg** development files for the game's movies: a shared LGPL build with `include/`, `lib/` and `bin/`
   (its DLLs are copied beside the launcher), unpacked anywhere outside the repository. Point `SHREK_FFMPEG_ROOT` at it;
-- your own disc image of Shrek SuperSlam (USA): a 2048-byte `.iso`, or a `.cue`/`.bin`.
+- your own disc image of Shrek SuperSlam (USA): a 2048-byte `.iso`, a `.cue`/`.bin`, or a `.chd`.
 
 The window's libraries, SDL3 and Dear ImGui, are downloaded the first time the build is configured (BozoEngine's
 pinned releases); `SHREK_APP=0` builds without them (no window).
@@ -71,7 +71,8 @@ cd shrek-superslam-recomp
 SHREK_FFMPEG_ROOT=/path/to/ffmpeg scripts/setup.sh "/path/to/DreamWorks Shrek - SuperSlam (USA).iso"
 ```
 
-`setup.sh` accepts a 2048-byte `.iso` (read where it is, recorded in `disc/disc.txt`), a `.cue` or a `.bin`. It:
+`setup.sh` accepts a 2048-byte `.iso` (read where it is, recorded in `disc/disc.txt`), a `.cue`, a `.bin` or a
+`.chd` (unpacked to `disc/game.iso`, about 1.8 GB, by a small reader made with libchdr, downloaded that once). It:
 
 1. fetches BozoEngine (the `ps2recomp` submodule) if needed;
 2. extracts `SLUS_211.97` and the IOP modules into `disc/`, checking their SHA-1s against the known release;
@@ -146,7 +147,8 @@ The launcher comes first. **Home** shows whether your disc's files are ready, wi
 - **Memory cards**: the card in each of the two slots, with its saves and free space, or no card; new cards by name. One
   card cannot be in both slots: choosing it in the other swaps them. The game loads and saves on slot 1. Kept in
   `launcher.ini`.
-- **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release, the IOP modules
+- **Disc check**: each file setup extracted, hashed (SHA-1): the executable against the known release (or, for another
+  revision built with `SHREK_SKIP_VERIFY=1`, against what setup recorded), the IOP modules
   against what setup recorded.
 - **Debug options**: the game's own debug output, the end-of-run report, frame timing and frame captures
   (`launcher.ini`).

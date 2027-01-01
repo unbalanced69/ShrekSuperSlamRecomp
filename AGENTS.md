@@ -73,5 +73,5 @@ Verify a change by running the game, not only by building: compare captures and 
 ## Current state (2026-12-18)
 
 Playable: menus, Story with cutscenes, matches, sound, saves, 4 players, widescreen, Mods page, Netplay with rooms of up
-to four PCs. Open: raw `.mcd` cards, CHD discs, widescreen menu backdrops, a lobby server for "Online Netplay", and
+to four PCs. Open: raw `.mcd` cards, widescreen menu backdrops, a lobby server for "Online Netplay", and
 online play checked only between copies on one PC so far. See README's "Known gaps".

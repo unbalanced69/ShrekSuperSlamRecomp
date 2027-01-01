@@ -2,9 +2,10 @@
 """Shrek SuperSlam disc preparation: resolve the player's disc to a 2048-byte ISO, extract the files the port needs,
 verify them.
 
-    python scripts/disc.py <image> <disc dir>
+    python scripts/disc.py [--source <file>] <image> <disc dir>
 
-<image> is a .cue (its first data track), a raw .bin (2352-byte sectors) or a 2048-byte .iso. Writes into <disc dir>:
+<image> is a .cue (its first data track), a raw .bin (2352-byte sectors) or a 2048-byte .iso. --source: the player's own
+file, when <image> was made from it (scripts/extract.sh unpacks a .chd). Writes into <disc dir>:
     game.iso           the data track as 2048-byte sectors (BozoEngine's CD library reads this at run time), only when
                        the image is not one already: a 2048-byte .iso is read where it is (disc.txt's iso= line)
     SLUS_211.97        the boot executable (SYSTEM.CNF's BOOT2)
@@ -31,7 +32,20 @@ MODULES = ["SHREK/" + n for n in ["IOPRP300.IMG", "LIBSD.IRX", "SDRDRV.IRX", "SI
                                    "MCMAN.IRX", "MCSERV.IRX"]]
 
 
+# disc.txt is read by the game and by Setup in the PC's own code page.
+RECORD_ENCODING = "mbcs" if os.name == "nt" else "utf-8"
+
+
+def recordable(path):
+    try:
+        path.encode(RECORD_ENCODING, "strict")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 def die(msg):
+    sys.stdout.flush()  # the reason comes last, in a log of both too
     sys.stderr.write("disc.py: " + msg + "\n")
     sys.exit(1)
 
@@ -128,11 +142,21 @@ def iso_files(img):
 
 
 def main():
-    if len(sys.argv) != 3:
-        die("usage: disc.py <image .cue|.bin|.iso> <disc dir>")
-    src, out = sys.argv[1], sys.argv[2]
+    sys.stdout.reconfigure(errors="backslashreplace")  # a path may hold letters the console's code page lacks
+    args, source = sys.argv[1:], None
+    if len(args) == 4 and args[0] == "--source":
+        source, args = args[1], args[2:]
+    if len(args) != 2:
+        die("usage: disc.py [--source <file>] <image .cue|.bin|.iso> <disc dir>")
+    src, out = args
+    if src.lower().endswith(".chd"):
+        die("a .chd is unpacked first: use scripts/setup.sh, or scripts/extract.sh")
     if not os.path.isfile(src):
         die("no such file: " + src)
+    for path in (os.path.abspath(src), os.path.abspath(out)):
+        if not recordable(path):
+            die("the game can't open a path with letters outside this PC's own language: move it to a plain folder such as "
+                "C:\\Games: " + ascii(path))
     os.makedirs(os.path.join(out, "modules"), exist_ok=True)
     if src.lower().endswith(".cue"):
         binpath, mode = parse_cue(src)
@@ -163,7 +187,8 @@ def main():
             print(f"disc: warning: {img.form2} Mode 2 Form 2 sectors (XA); their 2048-byte view is not file data")
         print("disc: wrote", iso_path)
 
-    record = [f"source={os.path.abspath(src)}", f"iso={os.path.abspath(iso_path)}", f"boot={boot}"]
+    source = os.path.abspath(source or src)
+    record = ([f"source={source}"] if recordable(source) else []) + [f"iso={os.path.abspath(iso_path)}", f"boot={boot}"]
     mismatches = []
     wanted = [(boot, os.path.join(out, boot))] + [(n, os.path.join(out, "modules", n.split("/")[-1])) for n in MODULES]
     for name, dest in wanted:
@@ -179,14 +204,18 @@ def main():
         if state == "MISMATCH":
             mismatches.append(name)
         print(f"disc: {name:14s} {len(data):9d} bytes sha1 {sha} {state}")
-    with open(os.path.join(out, "disc.txt"), "w") as w:
-        w.write("\n".join(record) + "\n")
     if mismatches:
         msg = "SHA-1 mismatch for " + ", ".join(mismatches) + ": not the known release (Shrek SuperSlam USA, SLUS-21197)."
         if os.environ.get("SHREK_SKIP_VERIFY") == "1":
             print("disc: warning: " + msg + " Continuing (SHREK_SKIP_VERIFY=1).")
         else:
+            # Nor may an earlier record vouch for the files just extracted.
+            if os.path.exists(os.path.join(out, "disc.txt")):
+                os.remove(os.path.join(out, "disc.txt"))
             die(msg + " Set SHREK_SKIP_VERIFY=1 to continue with another revision.")
+    # Only an accepted disc is recorded: the launcher takes another revision's executable on this record.
+    with open(os.path.join(out, "disc.txt"), "w", encoding=RECORD_ENCODING) as w:
+        w.write("\n".join(record) + "\n")
 
 
 if __name__ == "__main__":

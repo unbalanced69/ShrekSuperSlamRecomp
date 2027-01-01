@@ -4,8 +4,9 @@ This kit contains NO game code and NO game data. It builds a native PC
 version of Shrek SuperSlam from YOUR OWN copy of the disc.
 
 You need
-  - Your Shrek SuperSlam (USA, SLUS-21197) disc image: .iso, or .cue + .bin.
-  - About 3 GB of free disk space, and an internet connection the first time.
+  - Your Shrek SuperSlam (USA, SLUS-21197) disc image: .iso, .cue + .bin,
+    or .chd.
+  - About 3 GB of free disk space (5 GB with a .chd), and an internet connection the first time.
   - Git for Windows, Python 3 and Visual Studio 2022 Build Tools with
     "C++ Clang tools for Windows". Setup checks for them and offers to
     install what is missing.

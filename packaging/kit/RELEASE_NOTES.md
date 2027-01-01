@@ -1,12 +1,19 @@
 **Windows 10/11 x64 build kit.** It contains no game code or data: it builds Shrek SuperSlam from your own disc image.
 
 1. Download `ShrekSuperSlam-Recomp-v@VERSION@-Windows-x64.zip` and unzip it to a plain folder (for example `C:\Games\ShrekSuperSlam`).
-2. Double-click **Setup.cmd** and choose your Shrek SuperSlam (USA, SLUS-21197) disc image (`.iso`, or `.cue` + `.bin`). Setup checks the tools it needs (Git, Python, Visual Studio's C++ Clang tools) and offers to install what is missing. The first build takes a while.
+2. Double-click **Setup.cmd** and choose your Shrek SuperSlam (USA, SLUS-21197) disc image (`.iso`, `.cue` + `.bin`, or `.chd`). Setup checks the tools it needs (Git, Python, Visual Studio's C++ Clang tools) and offers to install what is missing. The first build takes a while.
 3. Start the game with the **Shrek SuperSlam** shortcut. Or add the game to [RecompLauncher](https://recomplauncher.com), which builds and starts it for you.
 
 Saves and settings live in `%APPDATA%\ShrekSuperSlam_Recomp`, so updating is just a newer kit and Setup.cmd again.
 
 **In @VERSION@**
+
+- Setup and RecompLauncher take a `.chd` disc image too. It is unpacked into the game's folder (about 1.8 GB more).
+- Another revision of the USA disc, built with `SHREK_SKIP_VERIFY=1`, no longer leaves the launcher at "Disc not ready" with PLAY disabled. Such a revision is untested, and online rooms need everyone on the same one.
+- Setup no longer crashes on a disc path with letters outside the PC's language, and RecompLauncher shows the real reason when a disc is refused.
+- Online: everyone in a room needs this version.
+
+**In 0.1.4**
 
 - Gamepad sticks: a small dead zone, so a worn stick's drift no longer moves the character, and a push counts as full a little before the stick's edge, which many modern sticks never quite reach.
 - The launcher's menus have a larger dead zone: a drifting stick no longer scrolls the page.

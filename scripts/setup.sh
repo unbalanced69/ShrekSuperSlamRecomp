@@ -4,7 +4,8 @@
 #   scripts/setup.sh "/path/to/DreamWorks Shrek - SuperSlam (USA).iso"
 #
 # 1. fetches BozoEngine (the ps2recomp submodule) if the clone skipped it; SHREK_ENGINE_DIR=<tree> uses another one;
-# 2. resolves the image (.cue/.bin/.iso) to its data track as disc/ (a 2048-byte .iso is read in place) and extracts SLUS_211.97 and the IOP
+# 2. resolves the image (.cue/.bin/.iso/.chd) to its data track as disc/ (a 2048-byte .iso is read in place; a .chd is
+#    unpacked, scripts/extract.sh) and extracts SLUS_211.97 and the IOP
 #    modules into disc/, checking their SHA-1s against the known release (SHREK_SKIP_VERIFY=1: another revision);
 # 3. builds the recompiler, recompiles SLUS_211.97 into build/generated and builds the launcher build/shrek-recomp,
 #    with JOBS parallel jobs (default: one per 4 GB of RAM; the generated C++ is large);
@@ -17,7 +18,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 # folder in it starts with "~" (C:\Games\~Shrek), and they then find nothing.
 if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -m "$root"); fi
 cd "$root"
-[ $# -eq 1 ] || { echo "usage: scripts/setup.sh <your disc image: .cue, .bin or .iso>" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: scripts/setup.sh <your disc image: .iso, .cue, .bin or .chd>" >&2; exit 2; }
 image=$1
 case "$image" in /*) command -v cygpath >/dev/null 2>&1 && image=$(cygpath -m "$image") ;; esac
 out=${SHREK_OUT_DIR:-$root}
@@ -40,7 +41,7 @@ for p in ${SHREK_PYTHON:-} python3 python py; do
   fi
 done
 [ -n "$python" ] || { echo "setup: Python 3.8+ is needed (or set SHREK_PYTHON)" >&2; exit 1; }
-[ "${SHREK_DISC_READY:-}" = 1 ] || "$python" -I scripts/disc.py "$image" "$out/disc" # 1: already extracted there
+[ "${SHREK_DISC_READY:-}" = 1 ] || bash scripts/extract.sh "$python" "$image" "$out" # 1: already extracted there
 
 # shellcheck source=toolchain.sh
 . scripts/toolchain.sh

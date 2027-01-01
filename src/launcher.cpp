@@ -74,7 +74,8 @@ namespace shrek::launcher
         }
 
         // ---- Disc check ----------------------------------------------------------------------------------------------
-        // The known release's executable (scripts/disc.py KNOWN_SHA1); the modules against what setup recorded.
+        // The known release's executable (scripts/disc.py KNOWN_SHA1), or another revision's that setup accepted; the modules
+        // against what setup recorded.
         constexpr const char *kKnownBoot = "565a94a9ab7d1ad1c51380b9e8da79e85b996d04";
         // (disc.txt names them by their place on the disc, SHREK/<name>; setup keeps them in modules/.)
         constexpr const char *kModules[] = {"IOPRP300.IMG", "LIBSD.IRX",   "SDRDRV.IRX", "SIO2MAN.IRX",
@@ -92,6 +93,7 @@ namespace shrek::launcher
         {
             std::vector<FileCheck> files;
             bool ready = false; // everything the game needs is there and matches
+            bool otherRevision = false; // setup accepted an executable that is not the known release's
         };
 
         DiscCheck checkDisc(const std::string &discDir, const std::string &iso)
@@ -127,6 +129,14 @@ namespace shrek::launcher
                 c.files.push_back(f);
             };
             add("SLUS_211.97", dir / "SLUS_211.97", kKnownBoot, "the known release");
+            // Another revision, built with SHREK_SKIP_VERIFY=1: disc.py records an executable only when it accepts it.
+            if (FileCheck &boot = c.files.back(); boot.state == State::Mismatch)
+                if (const auto it = recorded.find(boot.name); it != recorded.end() && it->second == boot.sha)
+                {
+                    boot.state = State::Ok;
+                    boot.against = "setup's record";
+                    c.otherRevision = true;
+                }
             for (const char *m : kModules)
             {
                 const auto it = recorded.find(std::string("SHREK/") + m);
@@ -1128,8 +1138,9 @@ namespace shrek::launcher
                     ImGui::TextUnformatted(disc.ready ? "Disc ready" : "Disc not ready");
                     ImGui::PopStyleColor();
                     ImGui::TextDisabled("%s", discDir.c_str());
-                    ImGui::TextUnformatted(disc.ready ? "Your copy's files are all there and match the known release."
-                                                      : "Some files are missing or differ: see Disc check.");
+                    ImGui::TextUnformatted(!disc.ready          ? "Some files are missing or differ: see Disc check."
+                                           : disc.otherRevision ? "Another revision of the game, which setup accepted. It has not been tested."
+                                                                : "Your copy's files are all there and match the known release.");
                     ImGui::EndChild();
                     ImGui::Spacing();
                     const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -1553,7 +1564,8 @@ namespace shrek::launcher
                 case Page::Disc:
                 {
                     ImGui::TextWrapped("The files setup extracted from your disc image, each hashed (SHA-1): the executable "
-                                       "against the known release, the IOP modules against what setup recorded.");
+                                       "against the known release (or setup's record, if setup accepted another revision), "
+                                       "the IOP modules against what setup recorded.");
                     if (ImGui::BeginTable("files", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                                           ImGuiTableFlags_SizingStretchProp))
                     {
@@ -1585,7 +1597,7 @@ namespace shrek::launcher
                     }
                     if (ImGui::Button("Check again"))
                         disc = checkDisc(discDir, iso);
-                    ImGui::TextDisabled("To use another copy, run scripts/setup.sh with its .cue, .bin or .iso.");
+                    ImGui::TextDisabled("To use another copy, run scripts/setup.sh with its .iso, .cue, .bin or .chd.");
                     break;
                 }
                 case Page::Debug:
